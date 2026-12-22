@@ -226,11 +226,13 @@ extension LibraryViewModel {
             actuallyEmpty,
             pinnedManga,
             manga,
-            sourceKeys
+            sourceKeys,
+            unappliedFilters
         ) = await CoreDataManager.shared.container.performBackgroundTask { @Sendable [sortMethod, sortAscending, pinType] context in
             var pinnedManga: [MangaInfo] = []
             var manga: [MangaInfo] = []
             var sourceKeys: Set<String> = []
+            var unappliedFilters: [LibraryFilter] = []
 
             let request = LibraryMangaObject.fetchRequest()
             if let currentCategory {
@@ -251,7 +253,7 @@ extension LibraryViewModel {
                 ]
             }
             guard let libraryObjects = try? context.fetch(request) else {
-                return (false, true, pinnedManga, manga, sourceKeys)
+                return (false, true, pinnedManga, manga, sourceKeys, unappliedFilters)
             }
 
             let actuallyEmpty = libraryObjects.isEmpty
@@ -286,14 +288,17 @@ extension LibraryViewModel {
                 for filter in filters {
                     let condition: Bool
                     switch filter.type {
-                        case .downloaded, .hasUnread:
-                            // Apply these after the badge counts have loaded.
+                        case .downloaded:
+                            unappliedFilters.append(filter)
                             continue
                         case .tracking:
                             condition = CoreDataManager.shared.hasTrack(
                                 mangaId: info.id,
                                 context: context
                             )
+                        case .hasUnread:
+                            unappliedFilters.append(filter)
+                            continue
                         case .started:
                             condition = CoreDataManager.shared.hasHistory(
                                 mangaId: info.id,
@@ -360,7 +365,7 @@ extension LibraryViewModel {
                 }
             }
 
-            return (true, actuallyEmpty, pinnedManga, manga, sourceKeys)
+            return (true, actuallyEmpty, pinnedManga, manga, sourceKeys, unappliedFilters)
         }
 
         guard success else { return }
@@ -375,10 +380,9 @@ extension LibraryViewModel {
         await fetchUnreads(skipSortCheck: true)
         await fetchDownloadCounts()
 
-        let countFilters = filters.filter { $0.type == .downloaded || $0.type == .hasUnread }
-        if !countFilters.isEmpty {
+        if !unappliedFilters.isEmpty {
             let filter: (MangaInfo) -> Bool = { info in
-                for filter in countFilters {
+                for filter in unappliedFilters {
                     let condition: Bool
                     switch filter.type {
                         case .downloaded: condition = info.downloads > 0

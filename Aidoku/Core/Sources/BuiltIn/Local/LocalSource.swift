@@ -69,6 +69,7 @@ final class LocalSourceRunner: AidokuRunner.Runner {
     }
 
     func getMangaList(listing: AidokuRunner.Listing, page: Int) async throws -> AidokuRunner.MangaPageResult {
+        await LocalFileManager.shared.scanLocalFiles()
         let manga = await LocalFileDataManager.shared.fetchLocalSeries()
         return .init(entries: manga, hasNextPage: false)
     }

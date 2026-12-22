@@ -435,20 +435,21 @@ extension LocalFileDataManager {
                 guard !toRemove.contains($0.id) else { return false }
                 // check if cover url is nil or doesn't exist on disk
                 guard let coverUrl = $0.cover, let url = URL(string: coverUrl) else { return true }
-                return !url.exists
+                return !(url.toAidokuFileUrl() ?? url).exists
             }
         for manga in toFixCovers {
             // try to find a cover image in the manga folder
-            for ext in LocalFileManager.allowedImageExtensions {
+            for ext in ["jpg"] + LocalFileManager.allowedImageExtensions.subtracting(["jpg"]).sorted() {
                 let coverPath = mangaFolders.first(where: { $0.lastPathComponent == manga.id })?
                     .appendingPathComponent("cover.\(ext)")
                 if let coverPath, coverPath.exists {
-                    manga.cover = coverPath.absoluteString
+                    manga.cover = coverPath.toAidokuImageUrl()?.absoluteString
                     break
                 }
             }
         }
 
+        if context.hasChanges { try? context.save() }
         return (
             // manga that no longer exist on disk
             toRemove,

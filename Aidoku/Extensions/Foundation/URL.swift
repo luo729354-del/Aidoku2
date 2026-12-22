@@ -44,7 +44,11 @@ extension URL {
         let documentsDirectory = FileManager.default.documentDirectory
         guard path.hasPrefix(documentsDirectory.path) else { return nil }
         let relativePath = String(path.dropFirst(documentsDirectory.path.count))
-        return URL(string: "aidoku-image://\(relativePath)")
+        var components = URLComponents()
+        components.scheme = "aidoku-image"
+        components.host = ""
+        components.path = relativePath
+        return components.url
     }
 }
 

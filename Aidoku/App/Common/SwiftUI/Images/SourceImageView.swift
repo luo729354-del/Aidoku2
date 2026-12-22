@@ -41,7 +41,6 @@ struct SourceImageView: View {
         ) { state in
             if state.imageContainer?.type == .gif, let data = state.imageContainer?.data {
                 GIFImage(
-                    image: state.imageContainer?.image,
                     data: data,
                     contentMode: contentMode
                 )

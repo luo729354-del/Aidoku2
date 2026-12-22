@@ -18,7 +18,7 @@ actor LocalFileManager {
     private var scanTask: Task<Void, Never>?
 
     static let allowedFileExtensions = Set(["cbz", "zip"])
-    static let allowedImageExtensions = Set(["jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "jxl"])
+    static let allowedImageExtensions = LocalImageFolder.extensions
     static let allowedTextExtensions = Set(["txt", "md"])
     static let allowedPageExtensions = allowedImageExtensions.union(allowedTextExtensions)
 
@@ -85,7 +85,7 @@ extension LocalFileManager {
 
         // extract the first three images for preview
         let previewImages = pageEntries
-            .filter { LocalFileManager.allowedImageExtensions.contains($0.path.pathExtension().lowercased()) }
+            .filter { LocalFileManager.allowedImageExtensions.contains($0.path.lowercased()) }
             .prefix(3)
             .compactMap { entry -> PlatformImage? in
                 var imageData = Data()
@@ -127,6 +127,10 @@ extension LocalFileManager {
 
         let documentsDir = FileManager.default.documentDirectory
         let archiveURL = documentsDir.appendingPathComponent(cbzPath)
+        if archiveURL.isDirectory {
+            let images = (try? LocalImageFolder.pages(in: archiveURL)) ?? []
+            return images.map { AidokuRunner.Page(content: .url(url: $0, context: nil)) }
+        }
         return readPages(from: archiveURL)
     }
 
@@ -371,7 +375,7 @@ extension LocalFileManager {
             }
         } else if mangaId == nil {
             // copy first page image to use as cover image
-            let firstImageEntry = pageEntries.first(where: { LocalFileManager.allowedImageExtensions.contains($0.path.pathExtension().lowercased()) })
+            let firstImageEntry = pageEntries.first(where: { LocalFileManager.allowedImageExtensions.contains($0.path.lowercased()) })
             if let firstImageEntry {
                 let coverExt = (firstImageEntry.path as NSString).pathExtension
                 let coverFileName = "cover.\(coverExt)"
@@ -401,7 +405,7 @@ extension LocalFileManager {
         if !hasMangaObject {
             let cover = coverURL?.toAidokuImageUrl()?.absoluteString ?? {
                 // if no cover url, try finding one in the directory
-                for ext in Self.allowedImageExtensions {
+                for ext in ["jpg"] + Self.allowedImageExtensions.subtracting(["jpg"]).sorted() {
                     let coverPath = mangaFolder.appendingPathComponent("cover.\(ext)")
                     if coverPath.exists {
                         return coverPath.toAidokuImageUrl()?.absoluteString
@@ -542,7 +546,33 @@ extension LocalFileManager {
 //        }
 //    }
 
-    // scan the local files folder and synchronize the db to match the file system
+    // Index the existing directory without copying its images.
+    private func registerFolder(_ folder: URL, in series: URL, mangaId: String) async {
+        let database = LocalFileDataManager.shared
+        if !(await database.hasSeries(id: mangaId)) {
+            let cover = series.appendingPathComponent("cover.jpg")
+            await database.createManga(
+                url: series,
+                id: mangaId,
+                title: series.lastPathComponent,
+                cover: cover.exists ? cover.toAidokuImageUrl()?.absoluteString : nil
+            )
+        }
+        let title = folder.lastPathComponent
+        var number = LocalFileNameParser.getMangaChapterNumber(from: title)
+        if number == nil {
+            number = await database.getNextChapterNumber(series: mangaId)
+        }
+        await database.createChapter(
+            mangaId: mangaId,
+            url: folder,
+            id: UUID().uuidString,
+            title: title,
+            volume: LocalFileNameParser.getMangaVolumeNumber(from: title),
+            chapter: number
+        )
+    }
+
     func scanLocalFiles() async {
         // don't scan while suppressing file events
         guard !suppressFileEvents else { return }
@@ -559,55 +589,35 @@ extension LocalFileManager {
             let localFolder = documentsDir.appendingPathComponent("Local", isDirectory: true)
             localFolder.createDirectory()
 
-            // get all manga folders
-            let mangaFolders = localFolder.contents.filter { $0.isDirectory }
-
-            let (toRemove, toAdd) = await LocalFileDataManager.shared.findMangaDiskChanges(mangaFolders: mangaFolders)
-
-            // remove manga from db that no longer exist on disk
+            // A directory read error must never look like an empty library.
+            guard let root = try? LocalImageFolder.entries(in: localFolder) else {
+                scanTask = nil
+                return
+            }
+            let mangaFolders = root.filter { $0.hasDirectoryPath }
+            let (toRemove, _) = await LocalFileDataManager.shared.findMangaDiskChanges(mangaFolders: mangaFolders)
             for mangaId in toRemove {
-                await removeManga(with: mangaId)
+                // The user may have restored the folder since enumeration. Only reconcile records.
+                _ = await LocalFileDataManager.shared.removeManga(with: mangaId)
             }
 
-            // for each manga folder, ensure chapters in db match local files
             for folder in mangaFolders {
                 let mangaId = folder.lastPathComponent.normalized
-
-                // find cbz files in this folder
-                let cbzFiles = folder.contents
-                    .filter {
-                        Self.allowedFileExtensions.contains($0.pathExtension.lowercased())
-                    }
-                    .sorted {
-                        $0.path.localizedStandardCompare($1.path) == .orderedAscending
-                    }
-
-                // add manga to db that exist on disk but not in db yet
-                if toAdd.contains(mangaId) {
-                    // add cbz files as chapters
-                    for cbzFile in cbzFiles {
+                guard let chapters = try? LocalImageFolder.chapters(in: folder, archives: Self.allowedFileExtensions) else {
+                    continue
+                }
+                let existing = await LocalFileDataManager.shared.removeMissingChapters(
+                    mangaId: mangaId,
+                    availableChapters: Set(chapters.map { $0.lastPathComponent })
+                )
+                for item in chapters where !existing.contains(item.lastPathComponent) {
+                    if item.hasDirectoryPath {
+                        await registerFolder(item, in: folder, mangaId: mangaId)
+                    } else {
                         do {
-                            try await uploadFile(from: cbzFile, skipUpload: true, mangaId: mangaId)
+                            try await uploadFile(from: item, skipUpload: true, mangaId: mangaId)
                         } catch {
-                            LogManager.logger.error("Failed to process file \(cbzFile.lastPathComponent) for new manga \(mangaId): \(error)")
-                        }
-                    }
-                } else {
-                    // add missing chapters
-                    let cbzFileNames = Set(cbzFiles.map { $0.lastPathComponent })
-
-                    let dbChapterFileNames = await LocalFileDataManager.shared.removeMissingChapters(
-                        mangaId: mangaId,
-                        availableChapters: cbzFileNames
-                    )
-
-                    // add chapters for new cbz files
-                    let chaptersToAdd = cbzFiles.filter { !dbChapterFileNames.contains($0.lastPathComponent) }
-                    for cbzFile in chaptersToAdd {
-                        do {
-                            try await uploadFile(from: cbzFile, skipUpload: true, mangaId: mangaId)
-                        } catch {
-                            LogManager.logger.error("Failed to process file \(cbzFile.lastPathComponent) for manga \(mangaId): \(error)")
+                            LogManager.logger.error("Failed to process file \(item.lastPathComponent): \(error)")
                         }
                     }
                 }

@@ -1,34 +1,55 @@
-name: Build and upload nightly ipa
-
+name: Build Aidoku2 IPA
 on: [push, workflow_dispatch]
-
+permissions:
+  contents: read
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      # "xcode-27" image comes with necessary software preinstalled
-      # - name: Set up Xcode
-      #   uses: maxim-lobanov/setup-xcode@v1
-      #   with:
-      #     xcode-version: "27.0"
-      # - name: Install Xcode platforms
-      #   run: |
-      #     xcrun simctl list > /dev/null # fixes next command sometimes failing
-      #     xcodebuild -downloadPlatform iOS
-      - name: Get commit SHA
-        id: commitinfo
-        run: echo "sha_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Build
-        run: xcodebuild -scheme "Aidoku" -configuration Release archive -archivePath build/Aidoku.xcarchive -skipPackagePluginValidation CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
-      - name: Package ipa
-        run: |
-          mkdir Payload
-          cp -r build/Aidoku.xcarchive/Products/Applications/Aidoku.app Payload
-          zip -r Aidoku-iOS_nightly-${{ steps.commitinfo.outputs.sha_short }}.ipa Payload
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v5
         with:
-          name: Aidoku-iOS_nightly-${{ steps.commitinfo.outputs.sha_short }}.ipa
-          path: Aidoku-iOS_nightly-${{ steps.commitinfo.outputs.sha_short }}.ipa
+          persist-credentials: false
+      - name: Select Xcode with iOS 27 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          for app in /Applications/Xcode.app /Applications/Xcode_27*.app; do
+            [ -d "$app" ] || continue
+            export DEVELOPER_DIR="$app/Contents/Developer"
+            sdk=$(xcrun --sdk iphoneos --show-sdk-version || true)
+            if [[ "$sdk" == 27.* ]]; then
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              xcodebuild -version
+              exit 0
+            fi
+          done
+          ls /Applications | grep Xcode || true
+          echo "::error::Aidoku 0.9.1 needs Xcode 27. Select a runner with the iOS 27 SDK."
+          exit 1
+      - name: Test image folders
+        run: |
+          swiftc Aidoku/Core/Sources/BuiltIn/Local/LocalImageFolder.swift Checks/main.swift -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
+      - name: Archive for iPad and iPhone
+        run: |
+          xcodebuild -project Aidoku.xcodeproj -scheme Aidoku -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/Aidoku.xcarchive \
+            -skipPackagePluginValidation CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO archive
+      - name: Check identity and package unsigned IPA
+        run: |
+          set -eu
+          mkdir Payload
+          ditto build/Aidoku.xcarchive/Products/Applications/Aidoku.app Payload/Aidoku.app
+          info=Payload/Aidoku.app/Info.plist
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = app.aidoku.Aidoku2
+          test "$(plutil -extract CFBundleDisplayName raw "$info")" = Aidoku2
+          test "$(plutil -extract MinimumOSVersion raw "$info")" = 15.0
+          zip -qry Aidoku2.ipa Payload
+          unzip -tq Aidoku2.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aidoku2-IPA
+          path: Aidoku2.ipa
           if-no-files-found: error
