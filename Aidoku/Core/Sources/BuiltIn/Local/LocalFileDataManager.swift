@@ -428,28 +428,30 @@ extension LocalFileDataManager {
         let dbMangaIds = Set(coreDataManga.map { $0.id })
         let toRemove = dbMangaIds.subtracting(folderMangaIds)
 
-        // find manga with invalid covers
-        let toFixCovers = coreDataManga
-            .filter {
-                // if we're removing it anyways, skip it
-                guard !toRemove.contains($0.id) else { return false }
-                // check if cover url is nil or doesn't exist on disk
-                guard let coverUrl = $0.cover, let url = URL(string: coverUrl) else { return true }
-                return !(url.toAidokuFileUrl() ?? url).exists
+        // Reconcile existing records even when no chapters were added.
+        let folders = Dictionary(mangaFolders.map { ($0.lastPathComponent.normalized, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        var repaired = 0
+        var missing = 0
+        for manga in coreDataManga {
+            guard let folder = folders[manga.id] else { continue }
+            guard let cover = LocalCover.find(in: folder, current: manga.cover) else {
+                missing += 1
+                continue
             }
-        for manga in toFixCovers {
-            // try to find a cover image in the manga folder
-            for ext in ["jpg"] + LocalFileManager.allowedImageExtensions.subtracting(["jpg"]).sorted() {
-                let coverPath = mangaFolders.first(where: { $0.lastPathComponent == manga.id })?
-                    .appendingPathComponent("cover.\(ext)")
-                if let coverPath, coverPath.exists {
-                    manga.cover = coverPath.toAidokuImageUrl()?.absoluteString
-                    break
-                }
+            if manga.cover != cover {
+                manga.cover = cover
+                repaired += 1
             }
         }
-
-        if context.hasChanges { try? context.save() }
+        if repaired > 0 {
+            do {
+                try context.save()
+            } catch {
+                LogManager.logger.error("LocalCover: database save failed (code \((error as NSError).code))")
+            }
+        }
+        LogManager.logger.info("LocalCover: existing=\(coreDataManga.count) changed=\(repaired) missing=\(missing)")
         return (
             // manga that no longer exist on disk
             toRemove,

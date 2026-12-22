@@ -159,6 +159,7 @@ class MangaListCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        self.url = nil
         coverImageView.image = UIImage(named: "MangaPlaceholder")
         imageTask?.cancel()
         imageTask = nil
@@ -274,6 +275,18 @@ extension MangaListCell {
         }
 
         self.coverImageView.stopAnimatingGIF()
+
+        if let file = LocalCoverLoader.localFile(url) {
+            let expected = identifier
+            self.url = url.absoluteString
+            let image = await LocalCoverLoader.shared.thumbnail(file, pixels: 640)
+            guard self.url == url.absoluteString, identifier == expected else { return }
+            if let image {
+                self.coverImageView.image = image
+                return
+            }
+            // Nonstandard formats can still use the original Nuke decoder.
+        }
 
         let source: AidokuRunner.Source? = if let sourceKey = identifier?.sourceKey {
             await SourceManager.shared.source(for: sourceKey)

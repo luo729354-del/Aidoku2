@@ -34,6 +34,7 @@ extension URL {
     func toAidokuFileUrl() -> URL? {
         guard scheme == "aidoku-image" else { return nil }
         let documentsDirectory = FileManager.default.documentDirectory
+        if let cover = LocalCover.file(for: self, documents: documentsDirectory) { return cover }
         let path = host.map { $0 + self.path } ?? self.path
         return documentsDirectory.appendingPathComponent(path)
     }
@@ -42,8 +43,10 @@ extension URL {
         guard isFileURL else { return nil }
         // remove documents directory from the path
         let documentsDirectory = FileManager.default.documentDirectory
-        guard path.hasPrefix(documentsDirectory.path) else { return nil }
-        let relativePath = String(path.dropFirst(documentsDirectory.path.count))
+        let root = documentsDirectory.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let file = resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        guard file.starts(with: root), file.count > root.count else { return nil }
+        let relativePath = "/" + file.dropFirst(root.count).joined(separator: "/")
         var components = URLComponents()
         components.scheme = "aidoku-image"
         components.host = ""

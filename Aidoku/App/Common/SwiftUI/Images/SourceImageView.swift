@@ -9,6 +9,8 @@ import AidokuRunner
 import Nuke
 import NukeUI
 import SwiftUI
+import ImageIO
+import UIKit
 
 struct SourceImageView: View {
     var source: AidokuRunner.Source?
@@ -34,7 +36,33 @@ struct SourceImageView: View {
         return processors
     }
 
+    @State private var localCover: UIImage?
+
     var body: some View {
+        if let url = URL(string: imageUrl), let file = LocalCoverLoader.localFile(url) {
+            Group {
+                if let localCover {
+                    Image(uiImage: localCover)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .frame(width: width, height: height)
+                } else {
+                    remoteOrFallback
+                }
+            }
+            .task(id: imageUrl) {
+                localCover = nil
+                let image = await LocalCoverLoader.shared.thumbnail(file, pixels: downsampleWidth == nil ? 2048 : 768)
+                guard !Task.isCancelled else { return }
+                localCover = image
+                if image == nil { await loadImageRequest(url: imageUrl) }
+            }
+        } else {
+            remoteOrFallback
+        }
+    }
+
+    private var remoteOrFallback: some View {
         LazyImage(
             request: imageRequest,
             transaction: .init(animation: animation)
@@ -61,17 +89,23 @@ struct SourceImageView: View {
         }
         .processors(processors)
         .onAppear {
-            guard imageRequest == nil else { return }
+            guard imageRequest == nil, !isDirectCover else { return }
             Task {
                 await loadImageRequest(url: imageUrl)
             }
         }
         .onChange(of: imageUrl) { newValue in
             imageRequest = nil
+            guard !isDirectCover else { return }
             Task {
                 await loadImageRequest(url: newValue)
             }
         }
+    }
+
+    private var isDirectCover: Bool {
+        guard let url = URL(string: imageUrl) else { return false }
+        return LocalCoverLoader.localFile(url) != nil
     }
 
     func loadImageRequest(url: String) async {
@@ -88,5 +122,35 @@ struct SourceImageView: View {
             urlRequest: await source.getModifiedImageRequest(url: url, context: nil),
             userInfo: [.processesKey: source.features.processesCovers]
         )
+    }
+}
+
+// Serialize disk decoding to bound peak memory while scrolling a large library.
+actor LocalCoverLoader {
+    static let shared = LocalCoverLoader()
+    private let cache = NSCache<NSString, UIImage>()
+
+    init() {
+        cache.totalCostLimit = 32 * 1024 * 1024
+    }
+
+    static func localFile(_ url: URL) -> URL? {
+        guard url.scheme == "aidoku-image", url.pathExtension.lowercased() != "gif" else { return nil }
+        return LocalCover.file(for: url, documents: FileManager.default.documentDirectory)
+    }
+
+    func thumbnail(_ file: URL, pixels: Int) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        let info = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let stamp = info?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let key = "\(file.absoluteString)|\(pixels)|\(stamp)|\(info?.fileSize ?? 0)" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        guard let cgImage = LocalCover.thumbnail(file, pixels: pixels) else {
+            LogManager.logger.error("LocalCover: thumbnail failed, readable=\(FileManager.default.isReadableFile(atPath: file.path))")
+            return nil
+        }
+        let image = UIImage(cgImage: cgImage)
+        cache.setObject(image, forKey: key, cost: cgImage.bytesPerRow * cgImage.height)
+        return image
     }
 }

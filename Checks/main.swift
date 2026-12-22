@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import CoreGraphics
 
 let fm = FileManager.default
 let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -27,3 +29,36 @@ for page in pages {
     precondition(data == Data([1, 2, 3]))
 }
 print("Image folder checks passed")
+
+// Use a real JPEG to check lookup, path reconstruction and ImageIO together.
+let documents = root.appendingPathComponent("Documents", isDirectory: true)
+let local = documents.appendingPathComponent("Local", isDirectory: true)
+let book = local.appendingPathComponent("漫画 A #1 100% [测试] ?", isDirectory: true)
+try fm.createDirectory(at: book, withIntermediateDirectories: true)
+let jpeg = book.appendingPathComponent("cover.jpg")
+let bitmap = CGContext(data: nil, width: 60, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+bitmap.fill(CGRect(x: 0, y: 0, width: 60, height: 80))
+let destination = CGImageDestinationCreateWithURL(jpeg as CFURL, "public.jpeg" as CFString, 1, nil)!
+CGImageDestinationAddImage(destination, bitmap.makeImage()!, nil)
+precondition(CGImageDestinationFinalize(destination))
+let address = LocalCover.find(in: book)!
+let restored = LocalCover.file(for: URL(string: address)!, documents: documents)!
+precondition(restored.path == jpeg.path)
+let thumb = LocalCover.thumbnail(restored, pixels: 40)!
+precondition(thumb.height > 0 && thumb.height <= 40 && thumb.width < thumb.height)
+let alias = root.appendingPathComponent("alternate", isDirectory: false)
+try fm.createSymbolicLink(at: alias, withDestinationURL: documents)
+let alternate = alias.appendingPathComponent("Local", isDirectory: true).appendingPathComponent(book.lastPathComponent)
+precondition(LocalCover.find(in: alternate) == address)
+precondition(LocalCover.find(in: book, current: "file:///obsolete/cover.jpg") == address)
+precondition(LocalCover.find(in: book, current: address) == address)
+try fm.copyItem(at: jpeg, to: book.appendingPathComponent("cover.png"))
+let chosen = LocalCover.address(for: book.appendingPathComponent("cover.png"))!
+precondition(LocalCover.find(in: book, current: chosen) == chosen)
+try fm.removeItem(at: jpeg)
+try fm.copyItem(at: book.appendingPathComponent("cover.png"), to: book.appendingPathComponent("Cover.JPG"))
+let mixed = LocalCover.find(in: book)!
+precondition(URL(string: mixed)?.lastPathComponent == "Cover.JPG")
+print("Local cover recovery and JPEG decoding checks passed")

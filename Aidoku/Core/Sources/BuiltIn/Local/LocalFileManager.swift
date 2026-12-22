@@ -550,12 +550,15 @@ extension LocalFileManager {
     private func registerFolder(_ folder: URL, in series: URL, mangaId: String) async {
         let database = LocalFileDataManager.shared
         if !(await database.hasSeries(id: mangaId)) {
-            let cover = series.appendingPathComponent("cover.jpg")
+            let cover = LocalCover.find(in: series)
+            if cover == nil {
+                LogManager.logger.error("LocalCover: no root cover found for newly indexed book")
+            }
             await database.createManga(
                 url: series,
                 id: mangaId,
                 title: series.lastPathComponent,
-                cover: cover.exists ? cover.toAidokuImageUrl()?.absoluteString : nil
+                cover: cover
             )
         }
         let title = folder.lastPathComponent

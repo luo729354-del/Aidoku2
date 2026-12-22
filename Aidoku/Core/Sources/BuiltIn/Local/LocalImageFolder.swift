@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import CoreGraphics
 
 enum LocalImageFolder {
     static let extensions = Set(["jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "jxl"])
@@ -57,5 +59,67 @@ enum LocalImageFolder {
             }
             return archives.contains(item.pathExtension.lowercased())
         }.sorted(by: ordered)
+    }
+}
+
+// Keep only the two names below Documents/Local. The sandbox prefix can
+// change across launches, or be spelled /var and /private/var in one run.
+enum LocalCover {
+    static func address(for file: URL) -> String? {
+        let book = file.deletingLastPathComponent().lastPathComponent
+        guard !book.isEmpty, !file.lastPathComponent.isEmpty else { return nil }
+        var parts = URLComponents()
+        parts.scheme = "aidoku-image"
+        parts.host = ""
+        parts.path = "/Local/\(book)/\(file.lastPathComponent)"
+        return parts.url?.absoluteString
+    }
+
+    static func file(for address: URL, documents: URL) -> URL? {
+        guard address.scheme == "aidoku-image", (address.host ?? "").isEmpty,
+              let parts = URLComponents(url: address, resolvingAgainstBaseURL: false) else { return nil }
+        let names = parts.path.split(separator: "/").map { String($0) }
+        guard names.count == 3, names[0] == "Local",
+              !names.contains("."), !names.contains(".."),
+              (names[2] as NSString).deletingPathExtension.lowercased() == "cover",
+              LocalImageFolder.extensions.contains((names[2] as NSString).pathExtension.lowercased()) else { return nil }
+        return documents.appendingPathComponent("Local", isDirectory: true)
+            .appendingPathComponent(names[1], isDirectory: true)
+            .appendingPathComponent(names[2], isDirectory: false)
+    }
+
+    static func find(in folder: URL, current: String? = nil) -> String? {
+        let files = try? LocalImageFolder.entries(in: folder)
+        guard let files else { return current }
+        let candidates = files.filter {
+            LocalImageFolder.isPage($0) && $0.deletingPathExtension().lastPathComponent.lowercased() == "cover"
+        }
+        // Preserve an explicitly selected cover (including cover.png).
+        if let current, let url = URL(string: current) {
+            if let matching = candidates.first(where: { $0.lastPathComponent == url.lastPathComponent }),
+               url.isFileURL || url.scheme == "aidoku-image" {
+                return address(for: matching)
+            }
+            if !url.isFileURL && url.scheme != "aidoku-image" && url.scheme != nil { return current }
+            if url.scheme == "aidoku-image" && url.path.hasPrefix("/Covers/") { return current }
+        }
+        let best = candidates.first { $0.lastPathComponent == "cover.jpg" }
+            ?? candidates.first { $0.lastPathComponent.lowercased() == "cover.jpg" }
+            ?? candidates.sorted(by: LocalImageFolder.ordered).first
+        guard let best else { return current }
+        return address(for: best)
+    }
+}
+
+extension LocalCover {
+    static func thumbnail(_ file: URL, pixels: Int) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels
+        ]
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
