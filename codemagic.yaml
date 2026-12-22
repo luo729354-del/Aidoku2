@@ -1,0 +1,55 @@
+workflows:
+  aidoku2-ipa:
+    name: Build Aidoku2 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Check Xcode and project
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          test -f Aidoku.xcodeproj/project.pbxproj
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          if [[ "${sdk%%.*}" -lt 27 ]]; then
+            echo "This Aidoku version uses iOS 27 APIs. Select a Codemagic image with Xcode 27 or newer."
+            exit 1
+          fi
+      - name: Test local image folders
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          mkdir -p build
+          xcrun --sdk macosx swiftc Aidoku/Core/Sources/BuiltIn/Local/LocalImageFolder.swift Checks/main.swift -o build/check-folders
+          ./build/check-folders
+      - name: Archive Aidoku2 for iOS
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          xcodebuild -project Aidoku.xcodeproj -scheme Aidoku -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$PWD/build/Aidoku.xcarchive" \
+            -skipPackagePluginValidation CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO archive 2>&1 | tee build/archive.log
+      - name: Verify app identity and package unsigned IPA
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          cd build
+          app=Aidoku.xcarchive/Products/Applications/Aidoku.app
+          info="$app/Info.plist"
+          bundle=$(plutil -extract CFBundleIdentifier raw "$info")
+          display=$(plutil -extract CFBundleDisplayName raw "$info")
+          minimum=$(plutil -extract MinimumOSVersion raw "$info")
+          echo "App: $display ($bundle), minimum iOS: $minimum"
+          test "$bundle" = app.aidoku.Aidoku2
+          test "$display" = Aidoku2
+          mkdir -p Payload
+          ditto "$app" Payload/Aidoku.app
+          zip -qry Aidoku2.ipa Payload
+          unzip -tq Aidoku2.ipa
+    artifacts:
+      - build/Aidoku2.ipa
+      - build/archive.log
