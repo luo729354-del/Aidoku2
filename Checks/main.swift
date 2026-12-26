@@ -172,3 +172,13 @@ precondition(scan111.issues.contains { $0.contains("第70话") })
 let mixedPages111 = try LocalImageFolder.pages(in: scan111.files[0])
 precondition(mixedPages111.map { $0.lastPathComponent } == ["050.JPG", "053.png", "100.webp"])
 print("Partial scans, full issue collection and mixed page numbering checks passed")
+
+// Simulate transient empty/error responses for an otherwise readable local chapter.
+let readable113 = scan111.files[0]
+let retryEmpty113 = try LocalImageFolder.hasPage(in: readable113) { _ in false }
+let retryError113 = try LocalImageFolder.hasPage(in: readable113) { _ in
+    throw NSError(domain: "ProbeTest", code: 1)
+}
+let empty113 = try LocalImageFolder.hasPage(in: mixedBook.appendingPathComponent("第70话")) { _ in false }
+precondition(retryEmpty113 && retryError113 && !empty113)
+print("Reader verification of empty and failed chapter probes passed")

@@ -10,10 +10,10 @@ struct OfflineHome: View {
     var body: some View {
         ZStack {
             TabView {
-                ShelfGrid(local: false).tabItem { Label("书架", systemImage: "books.vertical.fill") }.tag(0)
-                ShelfGrid(local: true).tabItem { Label("本地", systemImage: "folder.fill") }.tag(1)
-                history.tabItem { Label("历史", systemImage: "clock.fill") }.tag(2)
-                preferences.tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(3)
+                ShelfGrid(local: false).modifier(OfflineTabBackground()).tabItem { Label("书架", systemImage: "books.vertical.fill") }.tag(0)
+                ShelfGrid(local: true).modifier(OfflineTabBackground()).tabItem { Label("本地", systemImage: "folder.fill") }.tag(1)
+                history.modifier(OfflineTabBackground()).tabItem { Label("历史", systemImage: "clock.fill") }.tag(2)
+                preferences.modifier(OfflineTabBackground()).tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(3)
             }
             .allowsHitTesting(shelf.detail == nil)
             .accessibilityHidden(shelf.detail != nil)
@@ -388,6 +388,21 @@ private struct ScanIssueList: View {
             Button("复制全部") {
                 UIPasteboard.general.string = issues.joined(separator: "\n")
             }
+        }
+    }
+}
+
+private struct OfflineTabBackground: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content
+                .toolbarBackground(scheme == .dark ? Color.black : Color.white, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+        } else {
+            content
         }
     }
 }

@@ -134,6 +134,7 @@ class ReaderViewController: BaseObservingViewController {
             constant: -16
         )
 
+    private var readerBack: OfflineEdgeBack?
     private var barToggleTapGesture: UITapGestureRecognizer?
     private var barToggleSecondaryTapGesture: UITapGestureRecognizer?
     private var barDismissNavigationBarTapGesture: UITapGestureRecognizer?
@@ -243,6 +244,13 @@ class ReaderViewController: BaseObservingViewController {
 
         // bar toggle tap gesture
         configureBarToggleTapGestures()
+
+        readerBack = OfflineEdgeBack(on: view, enabled: { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil, !self.isBeingDismissed,
+                  self.presentedViewController == nil, self.navigationController?.isBeingDismissed != true,
+                  self.navigationController?.topViewController === self else { return false }
+            return self.navigationController?.presentedViewController == nil
+        }, back: { [weak self] in self?.close() })
 
         // page offset tap gesture
         let pageOffsetGesture = UITapGestureRecognizer(target: self, action: #selector(toggleOffset))

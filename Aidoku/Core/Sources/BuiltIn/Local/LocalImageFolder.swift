@@ -68,19 +68,39 @@ enum LocalImageFolder {
         lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
     }
 
+    private static func pageFiles(in folder: URL, firstOnly: Bool) throws -> [URL] {
+        var files = [URL]()
+        var failure: Error?
+        for url in try list(folder, prefetch: !firstOnly) where extensions.contains(url.pathExtension.lowercased()) {
+            do {
+                guard let file = try checked(url), isPage(file) else { continue }
+                if firstOnly { return [file] }
+                files.append(file)
+            } catch { failure = error }
+        }
+        if files.isEmpty, let failure { throw failure }
+        return files.sorted(by: ordered)
+    }
+
     static func pages(in folder: URL) throws -> [URL] {
-        try entries(in: folder).filter(isPage).sorted(by: ordered)
+        try pageFiles(in: folder, firstOnly: false)
+    }
+
+    // Retry both empty and failed probes through the reader's full listing.
+    // Rebuild the chapter URL as the reader does, avoiding cached entry metadata.
+    static func hasPage(in folder: URL, probe: (URL) throws -> Bool) throws -> Bool {
+        var initialError: Error?
+        do {
+            if try probe(folder) { return true }
+        } catch { initialError = error }
+        let fresh = folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent)
+        if try !pages(in: fresh).isEmpty { return true }
+        if let initialError { throw initialError }
+        return false
     }
 
     private static func hasPage(in folder: URL) throws -> Bool {
-        var failure: Error?
-        for url in try list(folder, prefetch: false) where extensions.contains(url.pathExtension.lowercased()) {
-            do {
-                if let file = try checked(url), isPage(file) { return true }
-            } catch { failure = error }
-        }
-        if let failure { throw failure }
-        return false
+        try hasPage(in: folder) { try !pageFiles(in: $0, firstOnly: true).isEmpty }
     }
 
     struct ChapterScan {

@@ -20,6 +20,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         if let windowScene = scene as? UIWindowScene {
+            let bar = UITabBarAppearance()
+            bar.configureWithOpaqueBackground()
+            bar.backgroundColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .black : .white
+            }
+            bar.backgroundEffect = nil
+            UITabBar.appearance().standardAppearance = bar
+            UITabBar.appearance().scrollEdgeAppearance = bar
             let window = UIWindow(windowScene: windowScene)
             window.rootViewController = OfflineRootController()
             window.tintColor = .systemPink
@@ -70,6 +78,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 // Keep all tabs inside the same top boundary, even while SwiftUI is switching
 // navigation controllers. The reader presents full-screen above this container.
 private final class OfflineRootController: UIViewController {
+    private var detailBack: OfflineEdgeBack?
     private let home = UIHostingController(rootView: OfflineHome())
 
     override var prefersStatusBarHidden: Bool { false }
@@ -93,6 +102,13 @@ private final class OfflineRootController: UIViewController {
             content.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         home.didMove(toParent: self)
+        detailBack = OfflineEdgeBack(on: content, enabled: { [weak self] in
+            guard let self, self.presentedViewController == nil,
+                  self.home.presentedViewController == nil else { return false }
+            return OfflineShelf.shared.detail != nil
+        }, back: {
+            OfflineShelf.shared.detail = nil
+        })
     }
 
     override func viewWillAppear(_ animated: Bool) {
