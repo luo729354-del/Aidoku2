@@ -158,18 +158,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // makes the main thread win the race deterministically.
         _ = CoreDataManager.shared
 
-        // check for icloud availability
-        // https://developer.apple.com/documentation/foundation/filemanager/url(forubiquitycontaineridentifier:)
-        // Do not call this method from your app’s main thread. Because this method might take a nontrivial amount of
-        // time to set up iCloud and return the requested URL, you should always call it from a secondary thread.
-        Task.detached {
-            let isiCloudAvailable = FileManager.default.url(forUbiquityContainerIdentifier: nil) != nil
-            if !isiCloudAvailable {
-                LogManager.logger.info("iCloud unavailable")
-            }
-            AppSettings.flags.isiCloudAvailable.register(isiCloudAvailable)
-        }
-
         DataLoader.sharedUrlCache.diskCapacity = 0
 
         let pipeline = ImagePipeline(delegate: self) {
@@ -191,69 +179,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
         ImagePipeline.shared = pipeline
 
-        performMigration()
-        handleChaptersToBeDeleted()
-
-        application.applicationSupportsShakeToEdit = true
-
-        BackupManager.shared.register()
-        MangaManager.shared.register()
-
+        UserDefaults.standard.set(false, forKey: AppSettings.general.incognitoMode.key)
         ReaderTemporaryPageStore.removeAllSessions()
-
-        Task {
-            await SourceManager.shared.start()
-            await BackupManager.shared.scheduleAutoBackup()
-            if #available(iOS 18.0, *) {
-                DictionaryManager.shared.autoUpdateDictionaries()
-            }
-
-            networkObserverId = await Reachability.shared.registerConnectionTypeObserver { connectionType in
-                switch connectionType {
-                    case .wifi:
-                        if AppSettings.downloads.downloadOnlyOnWifi.get() {
-                            Task {
-                                await DownloadManager.shared.resumeDownloads()
-                            }
-                        }
-                    case .cellular, .none:
-                        if AppSettings.downloads.downloadOnlyOnWifi.get() {
-                            Task {
-                                await DownloadManager.shared.pauseDownloads()
-                            }
-                        }
-                }
-            }
-
-            if AppSettings.flags.libraryRefreshInProgress.get() {
-                presentAlert(
-                    title: NSLocalizedString("LIBRARY_REFRESH_INTERRUPTED"),
-                    message: NSLocalizedString("LIBRARY_REFRESH_INTERRUPTED_TEXT"),
-                    actions: [
-                        .init(title: NSLocalizedString("CANCEL"), style: .cancel) { _ in
-                            AppSettings.flags.libraryRefreshInProgress.reset()
-                        },
-                        .init(title: NSLocalizedString("RESUME"), style: .default) { _ in
-                            AppSettings.flags.libraryRefreshInProgress.reset()
-                            Task {
-                                await MangaManager.shared.refreshLibrary()
-                            }
-                        }
-                    ]
-                )
-            } else {
-                await MangaManager.shared.scheduleLibraryRefresh()
-            }
-        }
-
-        UNUserNotificationCenter.current().delegate = self
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleNotifyNewChaptersToggle(_:)),
-            name: Notification.Name(AppSettings.library.notifyNewChapters.key),
-            object: nil
-        )
-
         return true
     }
 

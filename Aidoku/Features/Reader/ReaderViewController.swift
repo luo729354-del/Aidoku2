@@ -70,7 +70,6 @@ class ReaderViewController: BaseObservingViewController {
 
     private lazy var activityIndicator = UIActivityIndicatorView(style: .medium)
     private lazy var toolbarView = ReaderToolbarView()
-    private var toolbarViewWidthConstraint: NSLayoutConstraint?
 
     private var squeezeTimer: Timer?
     private var longSqueezeTimer: Timer?
@@ -184,36 +183,12 @@ class ReaderViewController: BaseObservingViewController {
         node.backgroundColor = .systemBackground
         navigationController?.navigationBar.prefersLargeTitles = false
 
-        // navbar buttons
-        navigationItem.leftBarButtonItems = [
-            UIBarButtonItem(
-                barButtonSystemItem: .close,
-                target: self,
-                action: #selector(close)
-            ),
-            UIBarButtonItem(
-                image: UIImage(systemName: "list.bullet"),
-                style: .plain,
-                target: self,
-                action: #selector(openChapterList)
-            )
-        ]
-        let moreButton = UIBarButtonItem(
-            image: UIImage(systemName: "safari"),
-            style: .plain,
-            target: self,
-            action: #selector(openWebView)
-        )
-        moreButton.isEnabled = chapter.url != nil
-        navigationItem.rightBarButtonItems = [
-            moreButton,
-            UIBarButtonItem(
-                image: UIImage(systemName: "textformat.size"),
-                style: .plain,
-                target: self,
-                action: #selector(openReaderSettings)
-            )
-        ]
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.left"), style: .plain, target: self, action: #selector(close))
+        navigationItem.leftBarButtonItem?.accessibilityLabel = "返回"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "bookmark"), style: .plain, target: self, action: #selector(toggleLocalMark))
+        navigationItem.rightBarButtonItem?.accessibilityLabel = "章节书签"
 
         // fix navbar being clear
         let navigationBarAppearance = UINavigationBarAppearance()
@@ -233,25 +208,22 @@ class ReaderViewController: BaseObservingViewController {
         toolbarView.sliderView.addTarget(self, action: #selector(sliderMoved(_:)), for: .valueChanged)
         toolbarView.sliderView.addTarget(self, action: #selector(sliderStopped(_:)), for: .editingDidEnd)
         toolbarView.translatesAutoresizingMaskIntoConstraints = false
-        let toolbarButtonItemView = UIBarButtonItem(customView: toolbarView)
-        toolbarButtonItemView.customView?.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        if #available(iOS 26.0, *) {
-            toolbarViewWidthConstraint = toolbarButtonItemView.customView?.widthAnchor.constraint(
-                equalToConstant: node.bounds.width - 32 - 10
-            )
-            // shift down farther to account for different toolbar and slider knob size
-            toolbarButtonItemView.customView?.transform = CGAffineTransform(translationX: 0, y: -5)
-        } else {
-            toolbarViewWidthConstraint = toolbarButtonItemView.customView?.widthAnchor.constraint(equalToConstant: view.bounds.width)
-            toolbarButtonItemView.customView?.transform = CGAffineTransform(translationX: 0, y: -10)
-        }
-
         add(child: descriptionButtonController)
         view.addSubview(autoScrollButton)
-
-        toolbarItems = [toolbarButtonItemView]
-        navigationController?.isToolbarHidden = false
-        navigationController?.toolbar.fitContentViewToToolbar()
+        view.addSubview(toolbarView)
+        navigationController?.isToolbarHidden = true
+        NSLayoutConstraint.activate([
+            toolbarView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            toolbarView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            toolbarView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            toolbarView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -104)
+        ])
+        toolbarView.next.addTarget(self, action: #selector(nextChapter), for: .touchUpInside)
+        toolbarView.previous.addTarget(self, action: #selector(previousChapter), for: .touchUpInside)
+        toolbarView.settings.addTarget(self, action: #selector(openReaderSettings), for: .touchUpInside)
+        toolbarView.crop.addTarget(self, action: #selector(toggleLocalCrop), for: .touchUpInside)
+        toolbarView.mode.showsMenuAsPrimaryAction = true
+        toolbarView.rotation.showsMenuAsPrimaryAction = true
 
         // loading indicator
         activityIndicator.startAnimating()
@@ -297,7 +269,7 @@ class ReaderViewController: BaseObservingViewController {
     }
 
     override func constrain() {
-        toolbarViewWidthConstraint?.isActive = true
+
 
         NSLayoutConstraint.activate([
             activityIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -316,6 +288,7 @@ class ReaderViewController: BaseObservingViewController {
             guard let self else { return }
             self.setReadingMode(UserDefaults.standard.string(forKey: "Reader.readingMode.\(self.manga.identifier)"))
             self.reader?.setChapter(self.chapter, startPage: self.currentPage)
+            self.updateLocalTools()
             // if the tap zone is auto, it will changed based on the current reader
             self.updateTapZone()
         }
@@ -330,6 +303,7 @@ class ReaderViewController: BaseObservingViewController {
         }
         let reloadBlock: (Notification) -> Void = { [weak self] _ in
             guard let self else { return }
+            self.updateLocalTools()
             self.reader?.setChapter(self.chapter, startPage: self.currentPage)
         }
         // reload pages when processors change
@@ -396,7 +370,7 @@ class ReaderViewController: BaseObservingViewController {
         }
         if #available(iOS 26.0, *) {
             addObserver(forName: UIScene.willEnterForegroundNotification) { [weak self] _ in
-                if self?.navigationController?.toolbar.alpha == 0 {
+                if self?.toolbarView.alpha == 0 {
                     self?.hideBars()
                 }
             }
@@ -418,13 +392,7 @@ class ReaderViewController: BaseObservingViewController {
         sessionStartDate = Date.now
         sessionLastInteraction = nil
 
-        if navigationController?.toolbar.alpha == 0 {
-            hideBars()
-        }
-
-        // there's a bug on ios 15 where the toolbar just disappears when adding a child hosting controller
-        navigationController?.isToolbarHidden = false
-        navigationController?.toolbar.alpha = 1
+        updateLocalTools()
 
         disableSwipeGestures()
         configureNavigationBarDismissTapGesture(enabled: isDictionarySingleTapLookupActiveForCurrentChapter)
@@ -455,17 +423,7 @@ class ReaderViewController: BaseObservingViewController {
         }
     }
 
-    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
-        super.viewWillTransition(to: size, with: coordinator)
 
-        coordinator.animate(alongsideTransition: nil) { _ in
-            if #available(iOS 26.0, *) {
-                self.toolbarViewWidthConstraint?.constant = size.width - 32 - 10
-            } else {
-                self.toolbarViewWidthConstraint?.constant = size.width
-            }
-        }
-    }
 }
 
 extension ReaderViewController {
@@ -586,25 +544,55 @@ extension ReaderViewController {
     }
 
     func loadNavbarTitle() {
-        let volume: String? =
-            if chapter.chapterNumber != nil, let volumeNum = chapter.volumeNumber {
-                String(format: NSLocalizedString("VOLUME_X"), volumeNum)
-            } else {
-                nil
-            }
-
-        let title =
-            if let chapterNum = chapter.chapterNumber {
-                String(format: NSLocalizedString("CHAPTER_X"), chapterNum)
-            } else if let volumeNum = chapter.volumeNumber {
-                String(format: NSLocalizedString("VOLUME_X"), volumeNum)
-            } else {
-                chapter.title ?? ""
-            }
-
-        navigationItem.setTitle(upper: volume, lower: title)
-        // re-apply theme title colors, since setTitle recreates the title view
+        navigationItem.setTitle(upper: manga.title, lower: chapter.title ?? "")
+        navigationItem.titleView?.isUserInteractionEnabled = true
+        navigationItem.titleView?.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(close)))
+        updateLocalTools()
         updateTextThemeOverride()
+    }
+
+    @objc private func toggleLocalMark() {
+        OfflineShelf.shared.toggle(chapter.key)
+        updateLocalTools()
+    }
+
+    @objc private func toggleLocalCrop() {
+        let key = "Reader.cropBorders"
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: key), forKey: key)
+        NotificationCenter.default.post(name: .init(key), object: nil)
+        updateLocalTools()
+    }
+
+    private func updateLocalTools() {
+        let starred = OfflineShelf.shared.state.marks.contains(chapter.key)
+        navigationItem.rightBarButtonItem?.image = UIImage(systemName: starred ? "bookmark.fill" : "bookmark")
+        let index = chapterList.firstIndex(of: chapter) ?? 0
+        toolbarView.previous.isEnabled = index + 1 < chapterList.count
+        toolbarView.next.isEnabled = index > 0
+        toolbarView.crop.tintColor = UserDefaults.standard.bool(forKey: "Reader.cropBorders") ? .systemPink : .label
+        let modeKey = "Reader.readingMode.\(manga.identifier)"
+        toolbarView.mode.menu = menuForLocalSetting(modeKey, choices: [
+            ("default", "跟随默认设置"), ("rtl", "从右向左"), ("ltr", "从左向右"),
+            ("vertical", "纵向翻页"), ("webtoon", "条漫"), ("continuous", "连续滚动")
+        ])
+        toolbarView.rotation.menu = menuForLocalSetting("Reader.orientation", choices: [
+            ("device", "跟随设备"), ("portrait", "竖屏"), ("landscape", "横屏")
+        ])
+    }
+
+    private func menuForLocalSetting(_ key: String, choices: [(String, String)]) -> UIMenu {
+        let value = UserDefaults.standard.string(forKey: key) ?? "default"
+        let actions = choices.map { option in
+            UIAction(title: option.1, state: value == option.0 ? .on : .off) { [weak self] _ in
+                UserDefaults.standard.set(option.0, forKey: key)
+                NotificationCenter.default.post(name: .init(key), object: option.0)
+                self?.updateLocalTools()
+                if key == "Reader.orientation", #available(iOS 16, *) {
+                    self?.navigationController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+            }
+        }
+        return UIMenu(children: actions)
     }
 
     func showLoadFailAlert() {
@@ -783,6 +771,7 @@ extension ReaderViewController {
             pageController.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             add(child: pageController, below: descriptionButtonController.view)
         }
+        toolbarView.arrange(rtl: readingMode == .rtl)
         reader?.readingMode = readingMode
         configureDictionaryOverlayInteractionMode()
         configureDictionaryOverlayTapHandler()
@@ -984,6 +973,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         let markDuplicates = UserDefaults.standard.bool(forKey: "Reader.markDuplicateChapters")
 
         index -= 1
+        if manga.sourceKey == "local" { return index >= 0 ? chapterList[index] : nil }
         var nextChapterInList: AidokuRunner.Chapter?
 
         while index >= 0 {
@@ -1023,6 +1013,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         let markDuplicates = UserDefaults.standard.bool(forKey: "Reader.markDuplicateChapters")
 
         index += 1
+        if manga.sourceKey == "local" { return index < chapterList.count ? chapterList[index] : nil }
         while index < chapterList.count {
             let new = chapterList[index]
             let identifier = ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: new.key)
@@ -1186,7 +1177,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
             )
         }
 
-        if AppSettings.downloads.deleteDownloadAfterReading.get() {
+        if manga.sourceKey != "local" && AppSettings.downloads.deleteDownloadAfterReading.get() {
             chaptersToRemoveDownload.append(chapter)
         }
     }
@@ -1418,7 +1409,7 @@ extension ReaderViewController {
 
         if let type {
             // hide the bars when tapping regardless
-            if let navigationController, navigationController.navigationBar.alpha > 0 {
+            if let navigationController, !navigationController.isNavigationBarHidden {
                 hideBars()
             }
             // handle page moving
@@ -1564,103 +1555,31 @@ extension ReaderViewController {
 extension ReaderViewController {
     @objc func toggleBarVisibility() {
         guard let navigationController else { return }
-        if !navigationController.navigationBar.isHidden {
+        if !navigationController.isNavigationBarHidden {
             hideBars()
         } else {
             showBars()
         }
     }
 
-    func showBars() {
+    func showBars() { setLocalBars(visible: true) }
+    func hideBars() { setLocalBars(visible: false) }
+
+    private func setLocalBars(visible: Bool) {
         guard let navigationController else { return }
-
-        if #available(iOS 27.0, *) {
-            navigationController.navigationBar.isHidden = true
-            navigationController.isNavigationBarHidden = false
-        }
-
-        UIView.animate(withDuration: CATransaction.animationDuration()) {
-            self.statusBarHidden = false
-            self.setNeedsStatusBarAppearanceUpdate()
-            self.setNeedsUpdateOfHomeIndicatorAutoHidden()
-        } completion: { _ in
-            NotificationCenter.default.post(name: .readerShowingBars, object: nil)
-
-            UIView.setAnimationsEnabled(false)
-            if #available(iOS 26.0, *) {
-                if navigationController.isToolbarHidden {
-                    (navigationController.value(forKey: "_floatingBarContainerView") as? UIView)?.alpha = 0
-                    navigationController.isToolbarHidden = false
-                }
-            } else {
-                if navigationController.toolbar.isHidden {
-                    navigationController.toolbar.alpha = 0
-                    navigationController.toolbar.isHidden = false
-                }
-            }
-            navigationController.navigationBar.isHidden = false
-            UIView.setAnimationsEnabled(true)
-            UIView.animate(withDuration: CATransaction.animationDuration()) {
-                navigationController.navigationBar.alpha = 1
-                navigationController.toolbar.alpha = 1
-                if #available(iOS 26.0, *) {
-                    (navigationController.value(forKey: "_floatingBarContainerView") as? UIView)?.alpha = 1
-                }
-                self.node.backgroundColor = if AppSettings.appearance.useSystemAppearance.get() {
-                    .systemBackground
-                } else {
-                    if AppSettings.appearance.appearance.get() == 0 {
-                        .white
-                    } else {
-                        .black
-                    }
-                }
-                self.node.layoutIfNeeded()
-            }
+        statusBarHidden = !visible
+        setNeedsStatusBarAppearanceUpdate()
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+        navigationController.setNavigationBarHidden(!visible, animated: true)
+        if visible { updateLocalTools() }
+        NotificationCenter.default.post(name: visible ? .readerShowingBars : .readerHidingBars, object: nil)
+        let color = UserDefaults.standard.string(forKey: "Reader.backgroundColor")
+        node.backgroundColor = visible || color == "system" ? .systemBackground : (color == "white" ? .white : .black)
+        UIView.animate(withDuration: 0.18, delay: 0, options: .beginFromCurrentState) {
+            self.toolbarView.alpha = visible ? 1 : 0
         }
     }
 
-    func hideBars() {
-        guard let navigationController else { return }
-
-        UIView.animate(withDuration: CATransaction.animationDuration()) {
-            self.statusBarHidden = true
-            self.setNeedsStatusBarAppearanceUpdate()
-            self.setNeedsUpdateOfHomeIndicatorAutoHidden()
-        } completion: { _ in
-            NotificationCenter.default.post(name: .readerHidingBars, object: nil)
-
-            UIView.animate(withDuration: CATransaction.animationDuration()) {
-                navigationController.navigationBar.alpha = 0
-                navigationController.toolbar.alpha = 0
-
-                if #available(iOS 26.0, *) {
-                    (navigationController.value(forKey: "_floatingBarContainerView") as? UIView)?.alpha = 0
-                }
-
-                self.node.backgroundColor = switch UserDefaults.standard.string(forKey: "Reader.backgroundColor") {
-                    case "system":
-                        .systemBackground
-                    case "white":
-                        .white
-                    default:
-                        .black
-                }
-                self.node.layoutIfNeeded()
-            } completion: { _ in
-                if #available(iOS 27.0, *) {
-                    navigationController.isNavigationBarHidden = true
-                } else {
-                    navigationController.navigationBar.isHidden = true
-                }
-                if #available(iOS 26.0, *) {
-                    navigationController.isToolbarHidden = true
-                } else {
-                    navigationController.toolbar.isHidden = true
-                }
-            }
-        }
-    }
 }
 
 // MARK: - UIGestureRecognizerDelegate
@@ -1682,7 +1601,7 @@ extension ReaderViewController: UIGestureRecognizerDelegate {
 
         var view: UIView? = touch.view
         while let currentView = view {
-            if currentView is UIControl {
+            if currentView is UIControl || currentView === toolbarView {
                 return false
             }
             view = currentView.superview
@@ -1756,15 +1675,15 @@ extension ReaderViewController {
 
     @objc func nextChapter() {
         if let nextChapter = getNextChapter() {
-            reader?.setChapter(nextChapter, startPage: 1)
             setChapter(nextChapter)
+            reader?.setChapter(nextChapter, startPage: 1)
         }
     }
 
     @objc func previousChapter() {
         if let previousChaoter = getPreviousChapter() {
-            reader?.setChapter(previousChaoter, startPage: 1)
             setChapter(previousChaoter)
+            reader?.setChapter(previousChaoter, startPage: 1)
         }
     }
 }

@@ -38,7 +38,7 @@ extension HistoryManager {
             }
         }
         NotificationCenter.default.post(name: .historySet, object: (chapterId, progress))
-        if !completed {
+        if !completed && mangaId.sourceKey != "local" {
             Task {
                 // update page trackers with progress
                 await TrackerManager.shared.setProgress(
@@ -108,6 +108,7 @@ extension HistoryManager {
                 ChapterIdentifier(sourceKey: mangaId.sourceKey, mangaKey: mangaId.mangaKey, chapterKey: $0.key)
             }
         )
+        guard mangaId.sourceKey != "local" else { return }
         Task {
             if AppSettings.tracking.updateAfterReading.get() {
                 // update tracker with chapter with largest number
@@ -132,6 +133,7 @@ extension HistoryManager {
         guard !chapterIds.isEmpty else { return }
         await CoreDataManager.shared.removeHistory(chapterIds: chapterIds)
         NotificationCenter.default.post(name: .historyRemoved, object: chapterIds)
+        guard chapterIds.first?.sourceKey != "local" else { return }
         Task {
             await TrackerManager.shared.setProgress(
                 mangaId: chapterIds[0].mangaIdentifier,

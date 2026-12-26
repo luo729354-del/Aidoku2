@@ -30,19 +30,25 @@ class ReaderPagedViewModel {
         self.temporaryPageStore = temporaryPageStore
     }
 
+    private var loadGeneration = 0
+
     func loadPages(chapter: AidokuRunner.Chapter) async {
-        if preloadedChapter == chapter {
-            pages = preloadedPages
-            preloadedPages = []
-            preloadedChapter = nil
+        loadGeneration += 1
+        let generation = loadGeneration
+        let incoming: [Page]
+        if preloadedChapter == chapter && !preloadedPages.isEmpty {
+            incoming = preloadedPages
         } else {
-            if !pages.isEmpty {
-                preloadedChapter = chapter
-                preloadedPages = pages
-            }
-            self.chapter = chapter
-            pages = await getPages(chapter: chapter)
+            incoming = await getPages(chapter: chapter)
         }
+        guard generation == loadGeneration else { return }
+        // Keep the cached pages paired with their actual chapter when rapidly switching.
+        if self.chapter != chapter {
+            preloadedChapter = self.chapter
+            preloadedPages = pages
+        }
+        self.chapter = chapter
+        pages = incoming
     }
 
     @discardableResult
@@ -63,7 +69,7 @@ class ReaderPagedViewModel {
             chapterKey: chapter.key
         )
         let language = chapter.language ?? source?.languages.first
-        let isDownloaded = DownloadManager.shared.isChapterDownloaded(chapter: identifier)
+        let isDownloaded = sourceId != "local" && DownloadManager.shared.isChapterDownloaded(chapter: identifier)
         if isDownloaded {
             return await DownloadManager.shared.getDownloadedPages(for: identifier)
                 .map {

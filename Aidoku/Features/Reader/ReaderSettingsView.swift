@@ -63,10 +63,6 @@ struct ReaderSettingsView: View {
             List {
                 generalSection
 
-                if #available(iOS 18.0, *), reader != .text {
-                    dictionarySection
-                }
-
                 Section {
                     NavigationLink(destination: TapZonesSelectView()) {
                         HStack {
@@ -171,22 +167,7 @@ struct ReaderSettingsView: View {
             .onReceive(NotificationCenter.default.publisher(for: .readerTapZones)) { _ in
                 tapZones = UserDefaults.standard.string(forKey: "Reader.tapZones").flatMap(DefaultTapZones.init) ?? .disabled
             }
-            .task {
-                guard sourceLanguageCodes.isEmpty else { return }
 
-                var languageCodes = await SourceManager.shared.getSourceLanguages().sorted {
-                    SourceLanguage.compare($0, $1) == .orderedAscending
-                }
-
-                // bring local language to top
-                languageCodes.removeAll { $0 == Locale.current.languageCode || $0 == "multi" || $0 == "All" }
-                if let code = Locale.current.languageCode {
-                    languageCodes.insert(code, at: 0)
-                }
-
-                sourceLanguageCodes = languageCodes
-                sourceLanguageTitles = languageCodes.map { SourceLanguage.displayName(for: $0) }
-            }
         }
     }
 }
@@ -224,20 +205,6 @@ extension ReaderSettingsView {
                     )
                 )
             }
-            SettingView(
-                setting: .init(
-                    key: "Reader.skipDuplicateChapters",
-                    title: NSLocalizedString("SKIP_DUPLICATE_CHAPTERS"),
-                    value: .toggle(.init())
-                )
-            )
-            SettingView(
-                setting: .init(
-                    key: "Reader.markDuplicateChapters",
-                    title: NSLocalizedString("MARK_DUPLICATE_CHAPTERS"),
-                    value: .toggle(.init())
-                )
-            )
             if reader != .text {
                 SettingView(
                     setting: .init(

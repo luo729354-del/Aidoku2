@@ -46,7 +46,7 @@ final class CoreDataManager: @unchecked Sendable {
     private static let historyPurgeInterval: TimeInterval = 60 * 60
 
     private static var shouldUseiCloud: Bool {
-        AppSettings.general.icloudSync.get() && FileManager.default.ubiquityIdentityToken != nil
+        false
     }
 
     private init() {

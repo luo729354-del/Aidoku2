@@ -49,6 +49,7 @@ struct ComicInfo: Hashable {
     var manga: Manga?
     /// Age rating of the book.
     var ageRating: AgeRating?
+    var localStatus: String? = nil
 
     enum AgeRating: String {
         case unknown = "Unknown"
@@ -246,6 +247,7 @@ extension ComicInfo {
             var languageIso: String?
             var manga: ComicInfo.Manga?
             var ageRating: ComicInfo.AgeRating?
+            var localStatus: String?
 
             func parser(
                 _ parser: XMLParser,
@@ -256,6 +258,10 @@ extension ComicInfo {
             ) {
                 currentElement = elementName
                 currentValue = ""
+            }
+
+            func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+                currentValue += String(decoding: CDATABlock, as: UTF8.self)
             }
 
             func parser(_ parser: XMLParser, foundCharacters string: String) {
@@ -270,7 +276,8 @@ extension ComicInfo {
             ) {
                 let value = currentValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !value.isEmpty {
-                    switch elementName {
+                    switch elementName.split(separator: ":").last.map(String.init) ?? elementName {
+                        case "PublishingStatusTachiyomi": localStatus = value
                         case "Title": title = value
                         case "Series": series = value
                         case "Number": number = value
@@ -324,7 +331,8 @@ extension ComicInfo {
             web: delegate.web,
             languageIso: delegate.languageIso,
             manga: delegate.manga,
-            ageRating: delegate.ageRating
+            ageRating: delegate.ageRating,
+            localStatus: delegate.localStatus
         )
     }
 

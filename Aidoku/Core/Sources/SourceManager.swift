@@ -380,6 +380,7 @@ extension SourceManager {
     }
 
     func source(for key: String) async -> AidokuRunner.Source? {
+        if key == LocalSourceRunner.sourceKey { return AidokuRunner.Source.local() }
         await waitForSourcesLoad()
         return sourcesByKey[key]
     }

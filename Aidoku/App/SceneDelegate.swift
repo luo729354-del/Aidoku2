@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import SwiftUI
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private static let bannerHeight: CGFloat = 30
@@ -20,37 +21,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         if let windowScene = scene as? UIWindowScene {
             let window = UIWindow(windowScene: windowScene)
-            window.rootViewController = TabBarController()
+            window.rootViewController = UIHostingController(rootView: OfflineHome())
             window.tintColor = .systemPink
-
-            if AppSettings.appearance.useSystemAppearance.get() {
-                window.overrideUserInterfaceStyle = .unspecified
-            } else {
-                if AppSettings.appearance.appearance.get() == 0 {
-                    window.overrideUserInterfaceStyle = .light
-                } else {
-                    window.overrideUserInterfaceStyle = .dark
-                }
-            }
-
             self.window = window
             window.makeKeyAndVisible()
-
-            let incognitoBannerView = IncognitoBannerView()
-            self.incognitoBannerView = incognitoBannerView
-            incognitoBannerView.translatesAutoresizingMaskIntoConstraints = false
-            window.insertSubview(incognitoBannerView, at: 0)
-
-            NSLayoutConstraint.activate([
-                incognitoBannerView.leadingAnchor.constraint(equalTo: window.leadingAnchor),
-                incognitoBannerView.trailingAnchor.constraint(equalTo: window.trailingAnchor),
-                incognitoBannerView.topAnchor.constraint(equalTo: window.topAnchor),
-                incognitoBannerView.bottomAnchor.constraint(equalTo: window.safeAreaLayoutGuide.topAnchor, constant: Self.bannerHeight)
-            ])
-        }
-
-        if let url = connectionOptions.urlContexts.first?.url {
-            UIApplication.shared.appDelegate?.handleUrl(url: url)
         }
     }
 
@@ -68,20 +42,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         contentHideView.removeFromSuperview()
 
-        Task {
-            await YearInReviewManager.shared.generateIfAvailable()
-        }
+
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
         if AppSettings.general.incognitoMode.get() {
             (scene as? UIWindowScene)?.windows.first?.addSubview(contentHideView)
-        }
-    }
-
-    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-        if let url = URLContexts.first?.url {
-            UIApplication.shared.appDelegate?.handleUrl(url: url)
         }
     }
 

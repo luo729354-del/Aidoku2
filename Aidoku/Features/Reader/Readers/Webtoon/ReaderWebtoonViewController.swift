@@ -942,7 +942,9 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         chapters = [chapter]
 
         Task {
+            guard self.chapter == chapter else { return }
             await viewModel.loadPages(chapter: chapter)
+            guard self.chapter == chapter, viewModel.chapter == chapter else { return }
             delegate?.setPages(viewModel.pages)
             if viewModel.pages.isEmpty {
                 pages = []
@@ -974,6 +976,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             }
 
             await collectionNode.reloadData()
+            guard self.chapter == chapter else { return }
             zoomView.adjustContentSize()
 
             // scroll to first page
