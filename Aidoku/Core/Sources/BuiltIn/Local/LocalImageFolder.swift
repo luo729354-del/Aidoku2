@@ -123,3 +123,31 @@ extension LocalCover {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
+
+// Logical database paths stay relative even when the Files provider changes its mount point.
+enum OfflinePaths {
+    static func defaultRoot(in documents: URL) throws -> URL {
+        let folders = try FileManager.default.contentsOfDirectory(
+            at: documents, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles
+        )
+        if let existing = folders.first(where: { $0.lastPathComponent == "Local" }) ??
+            folders.first(where: { $0.lastPathComponent.lowercased() == "local" }) {
+            return existing
+        }
+        let root = documents.appendingPathComponent("Local", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    static func resolve(_ path: String, root: URL) -> URL? {
+        let names = path.split(separator: "/").map(String.init)
+        guard names.count == 3, names[0] == "Local", !names.contains("."), !names.contains("..") else { return nil }
+        return root.appendingPathComponent(names[1], isDirectory: true).appendingPathComponent(names[2])
+    }
+
+    static func cover(_ address: URL, root: URL) -> URL? {
+        guard let checked = LocalCover.file(for: address, documents: root.deletingLastPathComponent()) else { return nil }
+        return root.appendingPathComponent(checked.deletingLastPathComponent().lastPathComponent, isDirectory: true)
+            .appendingPathComponent(checked.lastPathComponent, isDirectory: false)
+    }
+}

@@ -1,16 +1,19 @@
+import UniformTypeIdentifiers
 import SwiftUI
 import AidokuRunner
 
 struct OfflineHome: View {
+    @State private var tab = 0
+    @Environment(\.scenePhase) private var phase
     @StateObject private var shelf = OfflineShelf.shared
     @AppStorage("Offline.appearance") var style = 0
     var body: some View {
         ZStack {
-            TabView {
-                ShelfGrid(local: false).tabItem { Label("书架", systemImage: "books.vertical.fill") }
-                ShelfGrid(local: true).tabItem { Label("本地", systemImage: "folder.fill") }
-                history.tabItem { Label("历史", systemImage: "clock.fill") }
-                preferences.tabItem { Label("设置", systemImage: "gearshape.fill") }
+            TabView(selection: $tab) {
+                ShelfGrid(local: false).tabItem { Label("书架", systemImage: "books.vertical.fill") }.tag(0)
+                ShelfGrid(local: true).tabItem { Label("本地", systemImage: "folder.fill") }.tag(1)
+                history.tabItem { Label("历史", systemImage: "clock.fill") }.tag(2)
+                preferences.tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(3)
             }
             .allowsHitTesting(shelf.detail == nil)
             .accessibilityHidden(shelf.detail != nil)
@@ -32,6 +35,14 @@ struct OfflineHome: View {
         .tint(.pink)
         .preferredColorScheme(style == 0 ? nil : (style == 1 ? .light : .dark))
         .task { await shelf.start() }
+        .onChange(of: tab) { value in
+            if value == 1 && !shelf.busy { Task { await shelf.reload() } }
+        }
+        .onChange(of: phase) { value in
+            if value == .active && tab == 1 && shelf.detail == nil && !shelf.busy {
+                Task { await shelf.reload() }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .historySet)) { _ in Task { await shelf.refreshHistory() } }
         .onReceive(NotificationCenter.default.publisher(for: .historyAdded)) { _ in Task { await shelf.refreshHistory() } }
         .alert("本地书库", isPresented: Binding(get: { shelf.problem != nil }, set: { if !$0 { shelf.problem = nil } })) {
@@ -82,7 +93,7 @@ struct OfflineHome: View {
                     Toggle("裁剪白边", isOn: $crop)
                 }
                 Section("本地文件") {
-                    Text("将整理好的漫画放入「我的 iPad / Aidoku2 / Local」，然后在本地页下拉刷新。移出书架不会删除文件。")
+                    Text("在「本地」页选择原 Local 文件夹，或使用「我的 iPad / Aidoku2 / Local」。移出书架不会删除文件。")
                 }
             }.navigationTitle("设置")
         }.navigationViewStyle(.stack)
@@ -99,6 +110,7 @@ private struct ShelfGrid: View {
     @State private var managing = false
     @State private var sorting: ShelfGroup?
     @State private var localSort = 0
+    @State private var picking = false
 
     private var results: [OfflineBook] {
         let list = shelf.books.filter { book in
@@ -126,6 +138,7 @@ private struct ShelfGrid: View {
                 let list = results
                 let grouped = Dictionary(grouping: list) { shelf.state.membership[$0.id] ?? "" }
                 ScrollView {
+                    if local { directoryPanel }
                     LazyVGrid(columns: grid, spacing: 17) {
                         if local || !query.isEmpty {
                             tiles(list)
@@ -138,13 +151,13 @@ private struct ShelfGrid: View {
                             }
                         }
                     }.padding(16)
-                    if shelf.busy { ProgressView("正在读取本地书目…") }
-                    else if list.isEmpty {
-                        Text(local ? "没有符合条件的漫画。复制到 Local 后下拉刷新。" : "暂无漫画，请从本地加入书架。")
+                    if shelf.busy && !local { ProgressView("正在读取本地书目…") }
+                    else if list.isEmpty && !shelf.busy && (!local || !shelf.books.isEmpty) {
+                        Text(local ? "没有符合当前搜索或筛选条件的漫画。" : "暂无漫画，请从本地加入书架。")
                             .foregroundColor(.secondary).padding()
                     }
                 }
-                .refreshable { if local { await shelf.reload(scan: true) } }
+                .refreshable { if local { await shelf.reload() } }
             }
             .navigationTitle(selection.isEmpty ? (local ? "本地" : "书架") : "已选 \(selection.count) 本")
             .navigationBarTitleDisplayMode(.inline)
@@ -169,16 +182,61 @@ private struct ShelfGrid: View {
                     }
                 }
             }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    query = ""
+                    onlyNew = false
+                    selection.removeAll()
+                    Task { await shelf.selectDirectory(url) }
+                case .failure(let error):
+                    shelf.problem = error.localizedDescription
+                }
+            }
             .sheet(isPresented: $managing) { ShelfOrganizer(group: nil).environmentObject(shelf) }
             .sheet(item: $sorting) { ShelfOrganizer(group: $0).environmentObject(shelf) }
         }.navigationViewStyle(.stack)
+    }
+
+    private var directoryPanel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label(shelf.directoryName, systemImage: "folder").font(.subheadline.weight(.medium))
+            if shelf.busy { ProgressView("正在扫描漫画…") }
+            else {
+                Text(shelf.report).font(.footnote).foregroundColor(.secondary)
+                if shelf.books.isEmpty {
+                    Text("请选择包含所有漫画的 Local 目录。每本漫画下应有章节文件夹，章节内放图片。")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+            }
+            HStack(spacing: 16) {
+                Button("选择 Local") { picking = true }
+                Button("重新扫描") {
+                    query = ""
+                    onlyNew = false
+                    Task { await shelf.reload() }
+                }
+                if shelf.customRoot || shelf.books.isEmpty {
+                    Button("默认目录") {
+                        query = ""
+                        onlyNew = false
+                        selection.removeAll()
+                        Task { await shelf.useDefault() }
+                    }
+                }
+            }.font(.subheadline).disabled(shelf.busy)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14).background(Color(uiColor: .secondarySystemBackground)).cornerRadius(12)
+        .padding(.horizontal, 16).padding(.top, 8)
     }
 
     private var options: some View {
         Menu {
             if local {
                 Toggle("仅未加入书架", isOn: $onlyNew)
-                Button("刷新本地书目") { Task { await shelf.reload(scan: true) } }
+                Button("刷新本地书目") { Task { await shelf.reload() } }
             }
             Picker("排序", selection: local ? $localSort : $shelf.state.sort) {
                 if !local { Text("手动排列").tag(0) }

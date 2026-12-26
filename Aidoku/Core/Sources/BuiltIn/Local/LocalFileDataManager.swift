@@ -510,71 +510,88 @@ extension LocalFileDataManager {
         return result
     }
 
-    // Only the empty root is created. Keep a stable database identity across refreshes.
-    func indexOffline() throws -> Set<String> {
-        let root = FileManager.default.documentDirectory.appendingPathComponent("Local", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    struct ScanResult: Sendable {
+        var ids = Set<String>()
+        var folders = 0
+        var skipped = 0
+        var firstIssue: String?
+    }
+
+    func indexOffline(root: URL) throws -> ScanResult {
         let folders = try LocalImageFolder.entries(in: root).filter { $0.hasDirectoryPath }
-        var visible = Set<String>()
-        defer { if context.hasChanges { context.rollback() } }
+        var report = ScanResult()
+        report.folders = folders.count
         for folder in folders {
-            try Task.checkCancellation()
             let key = folder.lastPathComponent.normalized
-            let files = try LocalImageFolder.chapters(in: folder, archives: LocalFileManager.allowedFileExtensions)
-            guard !files.isEmpty else { continue }
-            visible.insert(key)
-            let entries = try LocalImageFolder.entries(in: folder)
-            let xml = entries.first { !$0.hasDirectoryPath && $0.lastPathComponent.lowercased() == "comicinfo.xml" }
-            let info = xml.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-                .flatMap { ComicInfo.load(xmlString: $0) }
-            let base = AidokuRunner.Manga(sourceKey: "local", key: key, title: info?.title ?? key, cover: LocalCover.find(in: folder))
-            let request = MangaObject.fetchRequest()
-            request.predicate = NSPredicate(format: "sourceId == %@ AND id == %@", "local", key)
-            let book = try context.fetch(request).first ?? MangaObject(context: context)
-            book.load(from: info?.copy(into: base) ?? base, override: true)
-            let status: AidokuRunner.PublishingStatus
-            switch info?.localStatus?.lowercased() {
-            case "ongoing": status = .ongoing
-            case "completed", "publishing finished": status = .completed
-            case "cancelled": status = .cancelled
-            case "on hiatus": status = .hiatus
-            default: status = .unknown
-            }
-            book.status = Int16(status.rawValue)
-            if book.title.isEmpty { book.title = key }
-            if book.fileInfo == nil {
-                let record = LocalFileInfoObject(context: context)
-                record.dateCreated = Date()
-                book.fileInfo = record
-            }
-            book.fileInfo?.path = "Local/" + folder.lastPathComponent
-            let chapters = ChapterObject.fetchRequest()
-            chapters.predicate = NSPredicate(format: "sourceId == %@ AND mangaId == %@", "local", key)
-            var old = [String: ChapterObject]()
-            for row in try context.fetch(chapters) {
-                if let path = row.fileInfo?.path { old[URL(fileURLWithPath: path).lastPathComponent] = row }
-            }
-            for (offset, file) in files.enumerated() {
-                let name = file.lastPathComponent
-                let row = old.removeValue(forKey: name) ?? ChapterObject(context: context)
-                if row.isInserted {
-                    row.id = UUID().uuidString
-                    row.sourceId = "local"
-                    row.mangaId = key
-                    row.manga = book
-                    row.fileInfo = LocalFileInfoObject(context: context)
+            do {
+                let files = try LocalImageFolder.chapters(in: folder, archives: LocalFileManager.allowedFileExtensions)
+                guard !files.isEmpty else {
+                    report.skipped += 1
+                    if report.firstIssue == nil { report.firstIssue = "「" + key + "」中未找到含图片的章节文件夹或 ZIP / CBZ。" }
+                    continue
                 }
-                row.fileInfo?.path = "Local/" + folder.lastPathComponent + "/" + name
-                row.title = file.hasDirectoryPath ? name : file.deletingPathExtension().lastPathComponent
-                row.sourceOrder = Int16(clamping: -offset)
-                row.chapter = NSNumber(value: LocalFileNameParser.getMangaChapterNumber(from: name) ?? Float(offset + 1))
-            }
-            for obsolete in old.values {
-                if let file = obsolete.fileInfo { context.delete(file) }
-                context.delete(obsolete)
+                try indexBook(folder, key: key, files: files)
+                if context.hasChanges { try context.save() }
+                report.ids.insert(key)
+            } catch {
+                context.rollback()
+                report.skipped += 1
+                if report.firstIssue == nil { report.firstIssue = "「" + key + "」读取失败，" + error.localizedDescription }
             }
         }
-        try context.save()
-        return visible
+        return report
+    }
+
+    private func indexBook(_ folder: URL, key: String, files: [URL]) throws {
+        let entries = try LocalImageFolder.entries(in: folder)
+        let xml = entries.first { !$0.hasDirectoryPath && $0.lastPathComponent.lowercased() == "comicinfo.xml" }
+        let info = xml.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            .flatMap { ComicInfo.load(xmlString: $0) }
+        let base = AidokuRunner.Manga(sourceKey: "local", key: key, title: info?.title ?? key, cover: LocalCover.find(in: folder))
+        let request = MangaObject.fetchRequest()
+        request.predicate = NSPredicate(format: "sourceId == %@ AND id == %@", "local", key)
+        let book = try context.fetch(request).first ?? MangaObject(context: context)
+        book.load(from: info?.copy(into: base) ?? base, override: true)
+        let status: AidokuRunner.PublishingStatus
+        switch info?.localStatus?.lowercased() {
+        case "ongoing": status = .ongoing
+        case "completed", "publishing finished": status = .completed
+        case "cancelled": status = .cancelled
+        case "on hiatus": status = .hiatus
+        default: status = .unknown
+        }
+        book.status = Int16(status.rawValue)
+        if book.title.isEmpty { book.title = key }
+        if book.fileInfo == nil {
+            let record = LocalFileInfoObject(context: context)
+            record.dateCreated = Date()
+            book.fileInfo = record
+        }
+        book.fileInfo?.path = "Local/" + folder.lastPathComponent
+        let chapters = ChapterObject.fetchRequest()
+        chapters.predicate = NSPredicate(format: "sourceId == %@ AND mangaId == %@", "local", key)
+        var old = [String: ChapterObject]()
+        for row in try context.fetch(chapters) {
+            if let path = row.fileInfo?.path { old[URL(fileURLWithPath: path).lastPathComponent] = row }
+        }
+        for (offset, file) in files.enumerated() {
+            let name = file.lastPathComponent
+            let row = old.removeValue(forKey: name) ?? ChapterObject(context: context)
+            if row.isInserted {
+                row.id = UUID().uuidString
+                row.sourceId = "local"
+                row.mangaId = key
+                row.manga = book
+                row.fileInfo = LocalFileInfoObject(context: context)
+            }
+            row.fileInfo?.path = "Local/" + folder.lastPathComponent + "/" + name
+            row.title = file.hasDirectoryPath ? name : file.deletingPathExtension().lastPathComponent
+            row.sourceOrder = Int16(clamping: -offset)
+            row.chapter = NSNumber(value: LocalFileNameParser.getMangaChapterNumber(from: name) ?? Float(offset + 1))
+        }
+        for obsolete in old.values {
+            if let file = obsolete.fileInfo { context.delete(file) }
+            context.delete(obsolete)
+        }
     }
 }

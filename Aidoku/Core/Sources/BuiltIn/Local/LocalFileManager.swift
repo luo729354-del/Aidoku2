@@ -108,8 +108,8 @@ extension LocalFileManager {
         guard let cbzPath = await LocalFileDataManager.shared.fetchChapterArchivePath(mangaId: mangaId, chapterId: chapterId)
         else { return [] }
 
-        let documentsDir = FileManager.default.documentDirectory
-        let archiveURL = documentsDir.appendingPathComponent(cbzPath)
+        let root = await MainActor.run { OfflineShelf.shared.root }
+        guard let archiveURL = OfflinePaths.resolve(cbzPath, root: root) else { return [] }
         if archiveURL.isDirectory {
             let images = (try? LocalImageFolder.pages(in: archiveURL)) ?? []
             return images.map { AidokuRunner.Page(content: .url(url: $0, context: nil)) }
