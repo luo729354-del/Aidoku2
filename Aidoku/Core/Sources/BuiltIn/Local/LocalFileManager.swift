@@ -23,6 +23,17 @@ actor LocalFileManager {
 }
 
 extension LocalFileManager {
+    /// Returns true when the archive can be opened and contains at least one allowed page entry.
+    static func hasReadablePages(inArchiveAt url: URL) -> Bool {
+        guard let archive = try? Archive(url: url, accessMode: .read) else { return false }
+        return archive.contains { entry in
+            let lastPathComponent = entry.path.lastPathComponent()
+            guard !lastPathComponent.hasPrefix(".") else { return false }
+            let ext = entry.path.pathExtension().lowercased()
+            return Self.allowedPageExtensions.contains(ext)
+        }
+    }
+
     // get info about a file to be imported
     func loadImportFileInfo(url: URL) -> ImportFileInfo? {
         // if the given url comes from an imported file that isn't copied, we need to do this

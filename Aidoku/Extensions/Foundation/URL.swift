@@ -33,9 +33,13 @@ extension URL {
 extension URL {
     func toAidokuFileUrl() -> URL? {
         guard scheme == "aidoku-image" else { return nil }
-        let documentsDirectory = FileManager.default.documentDirectory
-        if let cover = LocalCover.file(for: self, documents: documentsDirectory) { return cover }
+        let root = OfflinePaths.currentRoot
+        // Covers and three-part Local paths resolve against the currently selected root so
+        // custom security-scoped folders work the same way as the default Documents/Local.
+        if let cover = OfflinePaths.cover(self, root: root) { return cover }
         let path = host.map { $0 + self.path } ?? self.path
+        if let local = OfflinePaths.resolve(path, root: root) { return local }
+        let documentsDirectory = FileManager.default.documentDirectory
         return documentsDirectory.appendingPathComponent(path)
     }
 

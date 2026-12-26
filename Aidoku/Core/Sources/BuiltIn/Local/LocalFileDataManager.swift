@@ -521,10 +521,15 @@ extension LocalFileDataManager {
         let folders = try LocalImageFolder.entries(in: root).filter { $0.hasDirectoryPath }
         var report = ScanResult()
         report.folders = folders.count
+        var failedKeys = Set<String>()
         for folder in folders {
             let key = folder.lastPathComponent.normalized
             do {
-                let files = try LocalImageFolder.chapters(in: folder, archives: LocalFileManager.allowedFileExtensions)
+                let candidates = try LocalImageFolder.chapters(in: folder, archives: LocalFileManager.allowedFileExtensions)
+                // Ignore archives that cannot be opened or contain no page entries.
+                let files = candidates.filter { file in
+                    file.hasDirectoryPath || LocalFileManager.hasReadablePages(inArchiveAt: file)
+                }
                 guard !files.isEmpty else {
                     report.skipped += 1
                     if report.firstIssue == nil { report.firstIssue = "「" + key + "」中未找到含图片的章节文件夹或 ZIP / CBZ。" }
@@ -535,11 +540,55 @@ extension LocalFileDataManager {
                 report.ids.insert(key)
             } catch {
                 context.rollback()
+                failedKeys.insert(key)
                 report.skipped += 1
                 if report.firstIssue == nil { report.firstIssue = "「" + key + "」读取失败，" + error.localizedDescription }
             }
         }
+        // Remove records for books whose folders no longer exist (or no longer have valid
+        // chapters). Folders that failed to read are preserved so a transient I/O problem does
+        // not erase reading history.
+        do {
+            try pruneLocal(keeping: report.ids, failedKeys: failedKeys)
+            if context.hasChanges { try context.save() }
+        } catch {
+            context.rollback()
+            if report.firstIssue == nil { report.firstIssue = "清理已移除漫画的记录失败，" + error.localizedDescription }
+        }
         return report
+    }
+
+    private func pruneLocal(keeping keys: Set<String>, failedKeys: Set<String>) throws {
+        let request = MangaObject.fetchRequest()
+        request.predicate = NSPredicate(format: "sourceId == %@", LocalSourceRunner.sourceKey)
+        let removed = try context.fetch(request).filter { !keys.contains($0.id) && !failedKeys.contains($0.id) }
+        guard !removed.isEmpty else { return }
+
+        for book in removed {
+            let historyRequest = HistoryObject.fetchRequest()
+            historyRequest.predicate = NSPredicate(
+                format: "sourceId == %@ AND mangaId == %@",
+                LocalSourceRunner.sourceKey,
+                book.id
+            )
+            for history in try context.fetch(historyRequest) {
+                context.delete(history)
+            }
+            let chapterRequest = ChapterObject.fetchRequest()
+            chapterRequest.predicate = NSPredicate(
+                format: "sourceId == %@ AND mangaId == %@",
+                LocalSourceRunner.sourceKey,
+                book.id
+            )
+            for chapter in try context.fetch(chapterRequest) {
+                if let fileInfo = chapter.fileInfo { context.delete(fileInfo) }
+                context.delete(chapter)
+            }
+            if let library = book.libraryObject { context.delete(library) }
+            if let fileInfo = book.fileInfo { context.delete(fileInfo) }
+            context.delete(book)
+        }
+        LogManager.logger.info("Removed \(removed.count) local manga record(s) no longer present on disk")
     }
 
     private func indexBook(_ folder: URL, key: String, files: [URL]) throws {
@@ -584,6 +633,9 @@ extension LocalFileDataManager {
                 row.manga = book
                 row.fileInfo = LocalFileInfoObject(context: context)
             }
+            row.sourceId = "local"
+            row.mangaId = key
+            row.manga = book
             row.fileInfo?.path = "Local/" + folder.lastPathComponent + "/" + name
             row.title = file.hasDirectoryPath ? name : file.deletingPathExtension().lastPathComponent
             row.sourceOrder = Int16(clamping: -offset)

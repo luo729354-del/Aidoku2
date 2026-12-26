@@ -68,6 +68,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private(set) var isAutoScrolling = false {
         didSet {
             guard isAutoScrolling != oldValue else { return }
+            UIApplication.shared.isIdleTimerDisabled = isAutoScrolling
             onAutoScrollStateChange?(isAutoScrolling)
         }
     }
@@ -89,6 +90,11 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     deinit {
         autoScrollDisplayLink?.invalidate()
+        if isAutoScrolling {
+            Task { @MainActor in
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+        }
     }
 
     override func configure() {

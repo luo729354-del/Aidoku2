@@ -670,18 +670,35 @@ extension TrackerManager {
 // MARK: Tracking State
 extension TrackerManager {
     func processPendingUpdates() async {
-        guard !trackingState.pendingPageUpdates.isEmpty else { return }
-
-        if let pageUpdateTask {
-            await pageUpdateTask.value
+        if pageUpdateTask != nil {
+            // Wait for the running drain. Updates queued while waiting are handled by its loop.
+            await pageUpdateTask?.value
             return
         }
 
-        pageUpdateTask = Task {
-            var stillPending: [PageTrackUpdate] = []
-            var successes = 0
+        guard !trackingState.pendingPageUpdates.isEmpty else { return }
 
-            for var update in trackingState.pendingPageUpdates {
+        let task = Task { await self.drainPendingPageUpdates() }
+        pageUpdateTask = task
+        await task.value
+        pageUpdateTask = nil
+    }
+
+    private func drainPendingPageUpdates() async {
+        var successes = 0
+        var retries: [PageTrackUpdate] = []
+
+        while true {
+            let batch = trackingState.pendingPageUpdates
+            guard !batch.isEmpty else { break }
+            // Take the batch out of the persisted queue before awaiting trackers so that
+            // updates queued during those awaits are kept separately and handled next round.
+            trackingState.pendingPageUpdates = []
+            savePageTrackingState()
+
+            for var update in batch {
+                // A newer queued update for the same target supersedes an older retry.
+                retries.removeAll { sameTarget($0, update) }
                 guard let tracker = TrackerManager.getTracker(id: update.trackerId) as? PageTracker else {
                     continue // tracker no longer exists, remove the update
                 }
@@ -691,6 +708,7 @@ extension TrackerManager {
                         chapterId: update.chapterId,
                         progress: update.progress
                     )
+                    retries.removeAll { sameTarget($0, update) }
                     if update.failCount > 0 {
                         successes += 1
                     }
@@ -701,18 +719,31 @@ extension TrackerManager {
                         LogManager.logger.warn("Removing failed page update after 3 attempts: \(update)")
                         continue // remove update after three failed attempts (initial + two retries)
                     }
-                    stillPending.append(update)
+                    retries.removeAll { sameTarget($0, update) }
+                    retries.append(update)
                 }
             }
-
-            if successes > 0 {
-                LogManager.logger.info("Processed \(successes) previously failed page tracker update\(successes > 1 ? "s" : "")")
-            }
-
-            trackingState.pendingPageUpdates = stillPending
-            savePageTrackingState()
-            pageUpdateTask = nil
         }
+
+        if successes > 0 {
+            LogManager.logger.info("Processed \(successes) previously failed page tracker update\(successes > 1 ? "s" : "")")
+        }
+
+        // Merge failed updates back without dropping anything queued during the last round.
+        for retry in retries {
+            if let index = trackingState.pendingPageUpdates.firstIndex(where: { sameTarget($0, retry) }) {
+                trackingState.pendingPageUpdates[index] = retry
+            } else {
+                trackingState.pendingPageUpdates.append(retry)
+            }
+        }
+        savePageTrackingState()
+    }
+
+    private func sameTarget(_ lhs: PageTrackUpdate, _ rhs: PageTrackUpdate) -> Bool {
+        lhs.trackerId == rhs.trackerId
+            && lhs.trackId == rhs.trackId
+            && lhs.chapterId == rhs.chapterId
     }
 
     private func savePageTrackingState() {

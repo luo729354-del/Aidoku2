@@ -64,6 +64,11 @@ final class OfflineShelf: ObservableObject {
                 var stale = false
                 let url = try URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
                 needsSelection = true
+                if stale,
+                   let fresh = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+                    // Replace a stale bookmark with a fresh one; selectDirectory also rewrites it on success.
+                    UserDefaults.standard.set(fresh, forKey: bookmarkKey)
+                }
                 await selectDirectory(url)
             } catch {
                 needsSelection = true
@@ -82,6 +87,7 @@ final class OfflineShelf: ObservableObject {
             scoped = nil
             if root != url { books = [] }
             root = url
+            OfflinePaths.currentRoot = url
             needsSelection = false
             customRoot = false
             UserDefaults.standard.removeObject(forKey: bookmarkKey)
@@ -104,6 +110,7 @@ final class OfflineShelf: ObservableObject {
             scoped = granted ? url : nil
             if root != url { books = [] }
             root = url
+            OfflinePaths.currentRoot = url
             customRoot = true
             needsSelection = false
             UserDefaults.standard.set(data, forKey: bookmarkKey)

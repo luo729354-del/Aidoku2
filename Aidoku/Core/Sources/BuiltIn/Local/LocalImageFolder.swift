@@ -3,7 +3,15 @@ import ImageIO
 import CoreGraphics
 
 enum LocalImageFolder {
-    static let extensions = Set(["jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "jxl"])
+    // AVIF decoding through ImageIO is only available from iOS 16 / macOS 13; JPEG XL is not
+    // decodable by ImageIO at all, so keep it out to avoid indexing pages that cannot be shown.
+    static let extensions: Set<String> = {
+        var values: Set<String> = ["jpg", "jpeg", "png", "webp", "gif", "heic"]
+        if #available(iOS 16.0, macOS 13.0, *) {
+            values.insert("avif")
+        }
+        return values
+    }()
 
     static func entries(in folder: URL) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(
@@ -126,6 +134,35 @@ extension LocalCover {
 
 // Logical database paths stay relative even when the Files provider changes its mount point.
 enum OfflinePaths {
+    // The currently selected root, kept in sync with OfflineShelf so cover resolution can be
+    // done synchronously from any thread (SwiftUI image views, URL helpers, reader utilities).
+    private final class RootStorage: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: URL?
+
+        func get() -> URL? {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        func set(_ url: URL?) {
+            lock.lock()
+            value = url
+            lock.unlock()
+        }
+    }
+
+    private static let rootStorage = RootStorage()
+
+    static var currentRoot: URL {
+        get {
+            rootStorage.get() ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Local", isDirectory: true)
+        }
+        set { rootStorage.set(newValue) }
+    }
+
     static func defaultRoot(in documents: URL) throws -> URL {
         let folders = try FileManager.default.contentsOfDirectory(
             at: documents, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles

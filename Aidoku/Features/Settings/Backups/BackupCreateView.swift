@@ -20,6 +20,7 @@ struct BackupCreateView: View {
     @State private var settings = true
     @State private var sourceLists = true
     @State private var sensitiveSettings = false
+    @State private var saveFailed = false
 
     @Environment(\.dismiss) private var dismiss
 
@@ -64,7 +65,7 @@ struct BackupCreateView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     DoneButton {
                         Task {
-                            await BackupManager.shared.saveNewBackup(
+                            let saved = await BackupManager.shared.saveNewBackup(
                                 name: name,
                                 options: .init(
                                     libraryEntries: libraryEntries,
@@ -80,10 +81,19 @@ struct BackupCreateView: View {
                                     sensitiveSettings: sensitiveSettings
                                 )
                             )
+                            if saved {
+                                dismiss()
+                            } else {
+                                saveFailed = true
+                            }
                         }
-                        dismiss()
                     }
                 }
+            }
+            .alert("备份失败", isPresented: $saveFailed) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("无法写入备份文件，请检查设备可用空间后重试。")
             }
         }
     }

@@ -25,7 +25,7 @@ jobs:
             fi
           done
           ls /Applications | grep Xcode || true
-          echo "::error::Aidoku 0.9.1 needs Xcode 27. Select a runner with the iOS 27 SDK."
+          echo "::error::Aidoku2 1.0.3 needs Xcode 27. Select a runner with the iOS 27 SDK."
           exit 1
       - name: Test read-only folder discovery and shelf operations
         run: |

@@ -69,6 +69,7 @@ struct SourceImageView: View {
         ) { state in
             if state.imageContainer?.type == .gif, let data = state.imageContainer?.data {
                 GIFImage(
+                    image: state.imageContainer?.image,
                     data: data,
                     contentMode: contentMode
                 )
@@ -136,7 +137,9 @@ actor LocalCoverLoader {
 
     static func localFile(_ url: URL) -> URL? {
         guard url.scheme == "aidoku-image", url.pathExtension.lowercased() != "gif" else { return nil }
-        return LocalCover.file(for: url, documents: FileManager.default.documentDirectory)
+        // Resolve against the currently selected Local root (which may be a security-scoped
+        // folder chosen by the user), not always Documents/Local.
+        return OfflinePaths.cover(url, root: OfflinePaths.currentRoot)
     }
 
     func thumbnail(_ file: URL, pixels: Int) -> UIImage? {
