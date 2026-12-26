@@ -45,7 +45,18 @@ CGImageDestinationAddImage(destination, bitmap.makeImage()!, nil)
 precondition(CGImageDestinationFinalize(destination))
 let address = LocalCover.find(in: book)!
 let restored = LocalCover.file(for: URL(string: address)!, documents: documents)!
-precondition(restored.path == jpeg.path)
+// macOS can enumerate /var via /private/var. Check identity, not URL spelling.
+func verifyCover(_ actual: URL, expected: URL) throws {
+    let a = try fm.attributesOfItem(atPath: actual.path)
+    let b = try fm.attributesOfItem(atPath: expected.path)
+    for key in [FileAttributeKey.systemNumber, FileAttributeKey.systemFileNumber] {
+        guard let left = a[key] as? NSNumber, let right = b[key] as? NSNumber else {
+            fatalError("Missing file identity for \(actual.path) or \(expected.path)")
+        }
+        precondition(left == right, "Wrong cover: \(actual.path), expected \(expected.path)")
+    }
+}
+try verifyCover(restored, expected: jpeg)
 let thumb = LocalCover.thumbnail(restored, pixels: 40)!
 precondition(thumb.height > 0 && thumb.height <= 40 && thumb.width < thumb.height)
 let alias = root.appendingPathComponent("alternate", isDirectory: false)
@@ -107,6 +118,8 @@ let detectedPages = try LocalImageFolder.pages(in: resolvedChapter)
 precondition(detectedPages.map { $0.lastPathComponent } == ["001.jpg"])
 let oldCover = URL(string: LocalCover.find(in: oldBook)!)!
 let resolvedCover = OfflinePaths.cover(oldCover, root: detected)!
-precondition(resolvedCover.path == oldBook.appendingPathComponent("cover.jpg").path)
+try verifyCover(resolvedCover, expected: oldBook.appendingPathComponent("cover.jpg"))
+let selectedBytes = try Data(contentsOf: resolvedCover)
+precondition(selectedBytes == Data([2]), "Unexpected content in selected Local cover")
 precondition(OfflinePaths.resolve("Local/../secret", root: detected) == nil)
 print("Existing Local directory, re-scan and selected root checks passed")
