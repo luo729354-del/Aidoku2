@@ -8,6 +8,9 @@ final class OfflineShelf: ObservableObject {
         .appendingPathComponent("LocalShelf-v1.json")
     @Published var state = ShelfState() {
         didSet {
+            if oldValue.order != state.order || oldValue.membership != state.membership || oldValue.sort != state.sort {
+                revision &+= 1
+            }
             guard !restoring else { return }
             do {
                 let url = Self.stateURL
@@ -30,7 +33,12 @@ final class OfflineShelf: ObservableObject {
     @Published private(set) var customRoot = false
     private var scoped: URL?
     private var needsSelection = false
-    private var pendingRefresh = false
+    private(set) var readCounts = [String: Int]()
+    private var readDates = [String: Date]()
+    private(set) var recent = [OfflineBook]()
+    private let worker = GridWorker()
+    private var storageID: String { customRoot ? (state.storageID ?? "selected") : "default" }
+    private(set) var coverFiles = [String: CoverFile]()
     private var restoring = false
     private let bookmarkKey = "Offline.selectedLocalFolder.v1"
 
@@ -53,7 +61,7 @@ final class OfflineShelf: ObservableObject {
             let backup = Self.stateURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".json")
             do {
                 try FileManager.default.copyItem(at: Self.stateURL, to: backup)
-                problem = "已保留无法读取的旧分组记录，将重新扫描漫画。"
+                problem = "已保留无法读取的旧分组记录，请下拉刷新本地书目。"
             } catch {
                 restoring = true
                 problem = "无法读取或备份分组记录，本次仅浏览漫画。"
@@ -69,52 +77,54 @@ final class OfflineShelf: ObservableObject {
                     // Replace a stale bookmark with a fresh one; selectDirectory also rewrites it on success.
                     UserDefaults.standard.set(fresh, forKey: bookmarkKey)
                 }
-                await selectDirectory(url)
+                await selectDirectory(url, restoringBookmark: true)
             } catch {
                 needsSelection = true
-                report = "请重新选择保存漫画的 Local 文件夹。"
+                problem = "目录授权已失效，请在设置中重新选择 Local。"
             }
         } else {
-            await useDefault()
+            await useDefault(restoringBookmark: true)
         }
     }
 
-    func useDefault() async {
+    func useDefault(restoringBookmark: Bool = false) async {
         guard !busy else { return }
         do {
             let url = try OfflinePaths.defaultRoot(in: FileManager.default.documentDirectory)
             scoped?.stopAccessingSecurityScopedResource()
             scoped = nil
-            if root != url { books = [] }
+            let changed = root.standardizedFileURL != url.standardizedFileURL || needsSelection || customRoot
             root = url
             OfflinePaths.currentRoot = url
             needsSelection = false
             customRoot = false
             UserDefaults.standard.removeObject(forKey: bookmarkKey)
-            await reload()
+            if restoringBookmark { await restoreIndex() }
+            else if changed { switchDirectory() }
         } catch {
             report = "无法打开默认目录，" + error.localizedDescription
             problem = report
         }
     }
 
-    func selectDirectory(_ url: URL) async {
+    func selectDirectory(_ url: URL, restoringBookmark: Bool = false) async {
         guard !busy else { return }
         let granted = url.startAccessingSecurityScopedResource()
         do {
             let directory = try url.resourceValues(forKeys: [.isDirectoryKey])
             guard directory.isDirectory == true else { throw CocoaError(.fileReadUnknown) }
             let data = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-            _ = try FileManager.default.contentsOfDirectory(atPath: url.path)
             scoped?.stopAccessingSecurityScopedResource()
             scoped = granted ? url : nil
-            if root != url { books = [] }
+            let changed = root.standardizedFileURL != url.standardizedFileURL || needsSelection
             root = url
             OfflinePaths.currentRoot = url
             customRoot = true
             needsSelection = false
-            UserDefaults.standard.set(data, forKey: bookmarkKey)
-            await reload()
+            if let data { UserDefaults.standard.set(data, forKey: bookmarkKey) }
+            else if !restoringBookmark { UserDefaults.standard.removeObject(forKey: bookmarkKey) }
+            if restoringBookmark { await restoreIndex() }
+            else if changed { switchDirectory() }
             if data == nil { problem = "已读取当前目录，但无法保存授权，下次启动请重新选择。" }
         } catch {
             if granted { url.stopAccessingSecurityScopedResource() }
@@ -122,46 +132,87 @@ final class OfflineShelf: ObservableObject {
         }
     }
 
-    func reload() async {
-        guard started, !needsSelection else { return }
-        guard !busy else { pendingRefresh = true; return }
+    private func switchDirectory() {
+        var next = state
+        next.catalog = []
+        next.storageID = customRoot ? UUID().uuidString : nil
+        next.coverStamps = nil
+        state = next
+        books = []
+        coverFiles = [:]
+        recent = []
+        report = ""
+        revision &+= 1
+        CoverPool.shared.reset()
+    }
+
+    private func restoreIndex() async {
+        guard let ids = state.catalog, !ids.isEmpty else { return }
         busy = true
         defer { busy = false }
-        repeat {
-            pendingRefresh = false
-            do {
-                let summary = try await db.indexOffline(root: root)
-                let all = try await db.offlineBooks()
-                var seen = Set<String>()
-                let found = all.filter { summary.ids.contains($0.id) && seen.insert($0.id).inserted }
-                var next = state
-                if next.catalog == nil || (next.catalog?.isEmpty == true && next.membership.isEmpty) {
-                    next.assign(found.filter(\.wasFavorite).map(\.id), to: "")
-                }
-                next.catalog = summary.ids
-                state = next
-                books = found
-                revision += 1
-                report = "发现 \(summary.folders) 个文件夹，识别 \(found.count) 本漫画"
-                if summary.skipped > 0 {
-                    report += "，跳过 \(summary.skipped) 个。\n" + (summary.firstIssue ?? "")
-                }
-                if summary.ids.count != found.count { report += "\n书目索引不完整，请重新扫描。" }
-                await refreshHistory()
-            } catch {
-                report = "读取目录失败，" + error.localizedDescription
-                problem = report
+        do {
+            let all = try await db.offlineBooks()
+            install(all, ids: ids)
+            await refreshHistory()
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func install(_ all: [OfflineBook], ids: Set<String>) {
+        var seen = Set<String>()
+        let found = all.filter { ids.contains($0.id) && seen.insert($0.id).inserted }
+        let directory = root
+        let scope = storageID
+        let stamps = state.coverStamps ?? [:]
+        var files = [String: CoverFile]()
+        for book in found {
+            guard let name = book.manga.cover, let address = URL(string: name),
+                  let file = OfflinePaths.cover(address, root: directory) else { continue }
+            files[book.id] = CoverFile(url: file, key: scope + "/" + name + "/" + (stamps[book.id] ?? "legacy"))
+        }
+        coverFiles = files
+        books = found
+        revision &+= 1
+    }
+
+    // The only caller is the Local tab's pull-to-refresh action.
+    func refreshFromDisk() async {
+        guard started, !busy else { return }
+        guard !needsSelection else { problem = "请在设置中重新选择 Local 目录。"; return }
+        busy = true
+        defer { busy = false }
+        do {
+            let summary = try await db.indexOffline(root: root)
+            let all = try await db.offlineBooks()
+            var next = state
+            if next.catalog == nil || (next.catalog?.isEmpty == true && next.membership.isEmpty) {
+                next.assign(all.filter { $0.wasFavorite && summary.ids.contains($0.id) }.map(\.id), to: "")
             }
-        } while pendingRefresh
+            next.catalog = summary.ids
+            next.coverStamps = summary.stamps
+            state = next
+            install(all, ids: summary.ids)
+            await refreshHistory()
+            CoverPool.shared.prepare(books.compactMap { coverFiles[$0.id] })
+            report = "识别 \(books.count) 本漫画"
+            if let issue = summary.firstIssue { report += "，" + issue }
+        } catch { problem = "读取目录失败，" + error.localizedDescription }
     }
 
     func refreshHistory() async {
-        do { records = try await db.offlineHistory() }
-        catch { problem = error.localizedDescription }
+        do {
+            let fresh = try await db.offlineHistory()
+            readCounts = fresh.mapValues { $0.values.filter { $0.done }.count }
+            readDates = fresh.mapValues { $0.values.map(\.date).max() ?? .distantPast }
+            recent = books.filter { fresh[$0.id] != nil }.sorted { last($0.id) > last($1.id) }
+            records = fresh
+            revision &+= 1
+        } catch { problem = error.localizedDescription }
     }
 
-    func last(_ key: String) -> Date {
-        records[key]?.values.map(\.date).max() ?? .distantPast
+    func last(_ key: String) -> Date { readDates[key] ?? .distantPast }
+
+    func grid(_ request: GridRequest) async throws -> GridSnapshot {
+        try await worker.make(request, books: books, state: state, read: readCounts, dates: readDates)
     }
 
     func toggle(_ key: String) {
@@ -172,34 +223,3 @@ final class OfflineShelf: ObservableObject {
     var sections: [ShelfGroup] { state.groups + [ShelfGroup(id: "", name: "未分组")] }
 }
 
-struct ShelfCover: View {
-    let book: OfflineBook
-    @EnvironmentObject var shelf: OfflineShelf
-    @State private var image: UIImage?
-    private static let cache = NSCache<NSString, UIImage>()
-
-    var body: some View {
-        Color.secondary.opacity(0.12).aspectRatio(0.7, contentMode: .fit)
-            .overlay {
-                GeometryReader { geo in
-                    if let image {
-                        Image(uiImage: image).resizable().scaledToFill()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            .task(id: "\(shelf.revision)/\(book.id)") {
-                let key = "\(shelf.revision)/\(book.id)" as NSString
-                image = Self.cache.object(forKey: key)
-                guard image == nil, let address = book.manga.cover.flatMap({ URL(string: $0) }),
-                      let file = OfflinePaths.cover(address, root: shelf.root) else { return }
-                let thumb = await Task.detached(priority: .utility) { LocalCover.thumbnail(file, pixels: 520) }.value
-                guard !Task.isCancelled, let thumb else { return }
-                let result = UIImage(cgImage: thumb)
-                Self.cache.totalCostLimit = 60 * 1024 * 1024
-                Self.cache.setObject(result, forKey: key, cost: thumb.bytesPerRow * thumb.height)
-                image = result
-            }
-    }
-}

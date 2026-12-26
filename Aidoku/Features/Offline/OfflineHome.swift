@@ -1,15 +1,15 @@
+import UIKit
 import UniformTypeIdentifiers
 import SwiftUI
 import AidokuRunner
 
 struct OfflineHome: View {
-    @State private var tab = 0
-    @Environment(\.scenePhase) private var phase
+    @State private var picking = false
     @StateObject private var shelf = OfflineShelf.shared
     @AppStorage("Offline.appearance") var style = 0
     var body: some View {
         ZStack {
-            TabView(selection: $tab) {
+            TabView {
                 ShelfGrid(local: false).tabItem { Label("书架", systemImage: "books.vertical.fill") }.tag(0)
                 ShelfGrid(local: true).tabItem { Label("本地", systemImage: "folder.fill") }.tag(1)
                 history.tabItem { Label("历史", systemImage: "clock.fill") }.tag(2)
@@ -35,12 +35,12 @@ struct OfflineHome: View {
         .tint(.pink)
         .preferredColorScheme(style == 0 ? nil : (style == 1 ? .light : .dark))
         .task { await shelf.start() }
-        .onChange(of: tab) { value in
-            if value == 1 && !shelf.busy { Task { await shelf.reload() } }
-        }
-        .onChange(of: phase) { value in
-            if value == .active && tab == 1 && shelf.detail == nil && !shelf.busy {
-                Task { await shelf.reload() }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { Task { await shelf.selectDirectory(url) } }
+            case .failure(let error):
+                shelf.problem = error.localizedDescription
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .historySet)) { _ in Task { await shelf.refreshHistory() } }
@@ -52,8 +52,7 @@ struct OfflineHome: View {
 
     private var history: some View {
         NavigationView {
-            List(shelf.books.filter { shelf.records[$0.id]?.isEmpty == false }
-                .sorted { shelf.last($0.id) > shelf.last($1.id) }) { book in
+            List(shelf.recent) { book in
                 Button { shelf.detail = book } label: {
                     HStack(spacing: 16) {
                         ShelfCover(book: book).frame(width: 62)
@@ -93,8 +92,12 @@ struct OfflineHome: View {
                     Toggle("裁剪白边", isOn: $crop)
                 }
                 Section("本地文件") {
-                    Text("在「本地」页选择原 Local 文件夹，或使用「我的 iPad / Aidoku2 / Local」。移出书架不会删除文件。")
-                }
+                    Text(shelf.directoryName).font(.subheadline).foregroundColor(.secondary)
+                    Button("选择 Local 文件夹") { picking = true }
+                    Button("使用默认目录") { Task { await shelf.useDefault() } }
+                    if !shelf.report.isEmpty { Text(shelf.report).font(.footnote).foregroundColor(.secondary) }
+                    Text("更换目录或复制漫画后，请到本地页下拉刷新。").font(.footnote).foregroundColor(.secondary)
+                }.disabled(shelf.busy)
             }.navigationTitle("设置")
         }.navigationViewStyle(.stack)
     }
@@ -110,24 +113,28 @@ private struct ShelfGrid: View {
     @State private var managing = false
     @State private var sorting: ShelfGroup?
     @State private var localSort = 0
-    @State private var picking = false
+    @State private var snapshot = GridSnapshot()
+    @State private var applied: GridRequest?
 
-    private var results: [OfflineBook] {
-        let list = shelf.books.filter { book in
-            let saved = shelf.state.membership[book.id] != nil
-            guard local ? (!onlyNew || !saved) : saved else { return false }
-            return query.isEmpty || book.manga.title.localizedCaseInsensitiveContains(query)
-                || book.manga.authors?.joined().localizedCaseInsensitiveContains(query) == true
-        }
-        switch local ? localSort : shelf.state.sort {
-        case 1: return list.sorted { $0.manga.title.localizedStandardCompare($1.manga.title) == .orderedAscending }
-        case 2: return list.sorted { shelf.last($0.id) > shelf.last($1.id) }
-        case 3: return list
-        default:
-            if local { return list }
-            let index = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
-            return shelf.state.order.compactMap { index[$0] }
-        }
+    private var request: GridRequest {
+        GridRequest(revision: shelf.revision, local: local, query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                    onlyNew: onlyNew, sort: local ? localSort : shelf.state.sort)
+    }
+
+    private func rebuild(_ input: GridRequest) async {
+        do {
+            if !input.query.isEmpty && input.query != applied?.query {
+                try await Task.sleep(nanoseconds: 180_000_000)
+            }
+            let next = try await shelf.grid(input)
+            try Task.checkCancellation()
+            guard input == request else { return }
+            snapshot = next
+            applied = input
+            if !selection.isEmpty { selection.formIntersection(next.list.map(\.id)) }
+        } catch is CancellationError {
+            return
+        } catch { shelf.problem = error.localizedDescription }
     }
 
     var body: some View {
@@ -135,33 +142,36 @@ private struct ShelfGrid: View {
             GeometryReader { geo in
                 let count = min(max(2, Int(geo.size.width / 105)), columns + (geo.size.width > geo.size.height ? 2 : 0))
                 let grid = Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
-                let list = results
-                let grouped = Dictionary(grouping: list) { shelf.state.membership[$0.id] ?? "" }
+                let list = snapshot.list
+                let grouped = snapshot.grouped
                 ScrollView {
-                    if local { directoryPanel }
                     LazyVGrid(columns: grid, spacing: 17) {
-                        if local || !query.isEmpty {
-                            tiles(list)
+                        if local || snapshot.searching {
+                            tiles(list, columns: count)
                         } else {
                             ForEach(shelf.sections) { group in
                                 let items = grouped[group.id] ?? []
                                 Section {
-                                    if !shelf.state.folded.contains(group.id) { tiles(items) }
+                                    if !shelf.state.folded.contains(group.id) { tiles(items, columns: count) }
                                 } header: { heading(group, count: items.count) }
                             }
                         }
-                    }.padding(16)
-                    if shelf.busy && !local { ProgressView("正在读取本地书目…") }
-                    else if list.isEmpty && !shelf.busy && (!local || !shelf.books.isEmpty) {
-                        Text(local ? "没有符合当前搜索或筛选条件的漫画。" : "暂无漫画，请从本地加入书架。")
+                    }
+                    .padding(16)
+                    .frame(minHeight: local && list.isEmpty && shelf.books.isEmpty ? geo.size.height + 1 : nil, alignment: .top)
+                    if list.isEmpty && !shelf.busy && applied == request && (!local || !shelf.books.isEmpty) {
+                        Text(snapshot.searching || local ? "没有符合条件的漫画" : "暂无漫画，请从本地加入书架。")
                             .foregroundColor(.secondary).padding()
                     }
                 }
-                .refreshable { if local { await shelf.reload() } }
+                .modifier(LocalPullRefresh(local: local, shelf: shelf))
             }
+            .task(id: request) { await rebuild(request) }
+            .onChange(of: query) { _ in selection.removeAll() }
+            .onChange(of: onlyNew) { _ in selection.removeAll() }
             .navigationTitle(selection.isEmpty ? (local ? "本地" : "书架") : "已选 \(selection.count) 本")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "漫画名称或作者")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名、作者、画师、标签或简介")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if !selection.isEmpty { Button("取消") { selection.removeAll() } }
@@ -171,7 +181,7 @@ private struct ShelfGrid: View {
                     if selection.isEmpty { options }
                     else {
                         HStack {
-                            Button("全选") { selection = Set(results.map(\.id)) }
+                            Button("全选") { selection = Set(snapshot.list.map(\.id)) }.disabled(applied != request)
                             Menu("移动到") {
                                 ForEach(shelf.sections) { group in
                                     Button(group.name) { move(group.id) }
@@ -182,61 +192,15 @@ private struct ShelfGrid: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    query = ""
-                    onlyNew = false
-                    selection.removeAll()
-                    Task { await shelf.selectDirectory(url) }
-                case .failure(let error):
-                    shelf.problem = error.localizedDescription
-                }
-            }
             .sheet(isPresented: $managing) { ShelfOrganizer(group: nil).environmentObject(shelf) }
             .sheet(item: $sorting) { ShelfOrganizer(group: $0).environmentObject(shelf) }
         }.navigationViewStyle(.stack)
-    }
-
-    private var directoryPanel: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label(shelf.directoryName, systemImage: "folder").font(.subheadline.weight(.medium))
-            if shelf.busy { ProgressView("正在扫描漫画…") }
-            else {
-                Text(shelf.report).font(.footnote).foregroundColor(.secondary)
-                if shelf.books.isEmpty {
-                    Text("请选择包含所有漫画的 Local 目录。每本漫画下应有章节文件夹，章节内放图片。")
-                        .font(.footnote).foregroundColor(.secondary)
-                }
-            }
-            HStack(spacing: 16) {
-                Button("选择 Local") { picking = true }
-                Button("重新扫描") {
-                    query = ""
-                    onlyNew = false
-                    Task { await shelf.reload() }
-                }
-                if shelf.customRoot || shelf.books.isEmpty {
-                    Button("默认目录") {
-                        query = ""
-                        onlyNew = false
-                        selection.removeAll()
-                        Task { await shelf.useDefault() }
-                    }
-                }
-            }.font(.subheadline).disabled(shelf.busy)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14).background(Color(uiColor: .secondarySystemBackground)).cornerRadius(12)
-        .padding(.horizontal, 16).padding(.top, 8)
     }
 
     private var options: some View {
         Menu {
             if local {
                 Toggle("仅未加入书架", isOn: $onlyNew)
-                Button("刷新本地书目") { Task { await shelf.reload() } }
             }
             Picker("排序", selection: local ? $localSort : $shelf.state.sort) {
                 if !local { Text("手动排列").tag(0) }
@@ -244,12 +208,12 @@ private struct ShelfGrid: View {
                 Text("最近阅读").tag(2)
                 Text("添加时间").tag(local ? 0 : 3)
             }
-            Button("全选") { selection = Set(results.map(\.id)) }
+            Button("全选") { selection = Set(snapshot.list.map(\.id)) }.disabled(applied != request)
         } label: { Label("排序和筛选", systemImage: "line.3.horizontal.decrease.circle") }
     }
 
     private func move(_ target: String?) {
-        let keys = results.map(\.id).filter { selection.contains($0) }
+        let keys = snapshot.list.map(\.id).filter { selection.contains($0) }
         shelf.state.assign(keys, to: target)
         selection.removeAll()
     }
@@ -271,11 +235,11 @@ private struct ShelfGrid: View {
         }
     }
 
-    private func tiles(_ list: [OfflineBook]) -> some View {
+    private func tiles(_ list: [OfflineBook], columns: Int) -> some View {
         ForEach(list) { book in
             let saved = shelf.state.membership[book.id] != nil
             let selected = selection.contains(book.id)
-            let unread = book.count - (shelf.records[book.id]?.values.filter { $0.done }.count ?? 0)
+            let unread = local ? 0 : book.count - (shelf.readCounts[book.id] ?? 0)
             VStack(alignment: .leading, spacing: 6) {
                 ShelfCover(book: book)
                     .overlay(alignment: .topLeading) {
@@ -285,20 +249,95 @@ private struct ShelfGrid: View {
                     }.opacity(selected ? 0.65 : 1)
                 Text(book.manga.title).font(.subheadline.weight(.medium)).lineLimit(2)
             }
-            .contentShape(Rectangle())
-            .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture()).onEnded { event in
-                switch event {
-                case .first: selection.insert(book.id)
-                case .second:
+            .overlay {
+                TileButton(title: book.manga.title, selected: selected, tap: {
+                    guard applied?.query == request.query else { return }
                     if selection.isEmpty { shelf.detail = book }
                     else if selected { selection.remove(book.id) }
                     else { selection.insert(book.id) }
+                }, hold: {
+                    if applied?.query == request.query { selection.insert(book.id) }
+                })
+            }
+            .onAppear {
+                guard let i = snapshot.positions[book.id], i % columns == 0 else { return }
+                for row in [-2, -1, 1, 2, 3] {
+                    let start = i + row * columns
+                    guard start >= 0, start < list.count else { continue }
+                    for neighbor in list[start..<min(start + columns, list.count)] {
+                        if let file = shelf.coverFiles[neighbor.id] { CoverPool.shared.request(file) }
+                    }
                 }
-            })
+            }
         }
     }
     private func badge(_ label: String) -> some View {
         Text(label).font(.caption.bold()).foregroundColor(.white).padding(5)
             .background(Color.pink).cornerRadius(6).padding(4)
+    }
+}
+
+private struct LocalPullRefresh: ViewModifier {
+    let local: Bool
+    let shelf: OfflineShelf
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if local {
+            content.refreshable { await shelf.refreshFromDisk() }
+        } else {
+            content
+        }
+    }
+}
+
+// Let UIScrollView cancel a touch as soon as a pan begins. A recognized long press
+// cancels the button's touchUpInside, so releasing after selection never opens a book.
+@MainActor
+private struct TileButton: UIViewRepresentable {
+    let title: String
+    let selected: Bool
+    let tap: () -> Void
+    let hold: () -> Void
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: TileButton
+        init(_ parent: TileButton) { self.parent = parent }
+        @objc func activate() { parent.tap() }
+        @objc func selectBook(_ sender: UILongPressGestureRecognizer) {
+            if sender.state == .began { parent.hold() }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> UIButton {
+        let button = TileHitArea(frame: .zero)
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentHuggingPriority(.defaultLow, for: .vertical)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.activate), for: .touchUpInside)
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.selectBook(_:)))
+        hold.minimumPressDuration = 0.4
+        hold.cancelsTouchesInView = true
+        hold.allowableMovement = 8
+        button.addGestureRecognizer(hold)
+        return button
+    }
+    @available(iOS 16, *)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func updateUIView(_ uiView: UIButton, context: Context) {
+        context.coordinator.parent = self
+        uiView.accessibilityLabel = title
+        uiView.accessibilityTraits = selected ? [.button, .selected] : [.button]
+    }
+}
+
+// An untitled UIButton otherwise advertises a small intrinsic size inside an overlay.
+private final class TileHitArea: UIButton {
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
     }
 }

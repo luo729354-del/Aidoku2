@@ -123,3 +123,29 @@ let selectedBytes = try Data(contentsOf: resolvedCover)
 precondition(selectedBytes == Data([2]), "Unexpected content in selected Local cover")
 precondition(OfflinePaths.resolve("Local/../secret", root: detected) == nil)
 print("Existing Local directory, re-scan and selected root checks passed")
+
+// These compile with the same parser and state types that the iPad target uses.
+let oldShelfJSON = #"{"groups":[],"membership":{"a":""},"order":["a"],"folded":[],"sort":0,"catalog":["a"],"marks":["x"]}"#
+let migrated = try JSONDecoder().decode(ShelfState.self, from: Data(oldShelfJSON.utf8))
+precondition(migrated.membership["a"] == "" && migrated.marks.contains("x") && migrated.coverStamps == nil)
+let entry = ShelfSearchEntry(key: "a", title: "Sea Side", author: "林月", artist: "星野",
+                             tags: ["恋爱", "日常"], summary: "夏天的海边", total: 12, date: Date())
+func expectMatch(_ text: String, _ expected: Bool) {
+    let actual = ShelfQuery(text).matches(entry, read: 4, added: 20260102)
+    precondition(actual == expected, "Unexpected search result for \(text)")
+}
+expectMatch("", true)
+expectMatch("sea 林月", true)
+expectMatch("林月,星野", true)
+expectMatch("artist:星野 desc:海边", true)
+expectMatch("author:星野", false)
+expectMatch("author:林月 -tag:日常", false)
+expectMatch("title:\"SEA SIDE\" && tag:恋爱", true)
+expectMatch("title:'Sea Side' -(tag:冒险 || genre:科幻)", true)
+expectMatch("tag:冒险 || author:林月 tag:科幻", false)
+expectMatch("tag:冒险 || (tag:日常 && -author:张)", true)
+expectMatch("read=4 unread>=8 total<13 added>=2026-01-01", true)
+expectMatch("unread>8", false)
+expectMatch("artist:\"\"", false)
+expectMatch("src:local", true)
+print("Shelf search and legacy catalog checks passed")

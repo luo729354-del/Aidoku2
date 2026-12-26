@@ -478,6 +478,7 @@ struct OfflineBook: Identifiable {
     let manga: AidokuRunner.Manga
     let count: Int
     let wasFavorite: Bool
+    let search: ShelfSearchEntry
     var id: String { manga.key }
 }
 
@@ -493,8 +494,14 @@ extension LocalFileDataManager {
         let request = MangaObject.fetchRequest()
         request.predicate = NSPredicate(format: "sourceId == %@", "local")
         request.sortDescriptors = [NSSortDescriptor(key: "fileInfo.dateCreated", ascending: false)]
-        return try context.fetch(request).map {
-            OfflineBook(manga: $0.toNewManga(), count: $0.chapters?.count ?? 0, wasFavorite: $0.libraryObject != nil)
+        request.relationshipKeyPathsForPrefetching = ["fileInfo"]
+        return try context.fetch(request).map { row in
+            let count = (row.value(forKey: "chapterCount") as? NSNumber)?.intValue ?? row.chapters?.count ?? 0
+            let search = ShelfSearchEntry(
+                key: row.id, title: row.title, author: row.author ?? "", artist: row.artist ?? "",
+                tags: row.tags ?? [], summary: row.desc ?? "", total: count, date: row.fileInfo?.dateCreated ?? .distantPast
+            )
+            return OfflineBook(manga: row.toNewManga(), count: count, wasFavorite: row.libraryObject != nil, search: search)
         }
     }
 
@@ -512,6 +519,7 @@ extension LocalFileDataManager {
 
     struct ScanResult: Sendable {
         var ids = Set<String>()
+        var stamps = [String: String]()
         var folders = 0
         var skipped = 0
         var firstIssue: String?
@@ -535,7 +543,9 @@ extension LocalFileDataManager {
                     if report.firstIssue == nil { report.firstIssue = "「" + key + "」中未找到含图片的章节文件夹或 ZIP / CBZ。" }
                     continue
                 }
-                try indexBook(folder, key: key, files: files)
+                if let stamp = try indexBook(folder, key: key, files: files) {
+                    report.stamps[key] = stamp
+                }
                 if context.hasChanges { try context.save() }
                 report.ids.insert(key)
             } catch {
@@ -591,7 +601,7 @@ extension LocalFileDataManager {
         LogManager.logger.info("Removed \(removed.count) local manga record(s) no longer present on disk")
     }
 
-    private func indexBook(_ folder: URL, key: String, files: [URL]) throws {
+    private func indexBook(_ folder: URL, key: String, files: [URL]) throws -> String? {
         let entries = try LocalImageFolder.entries(in: folder)
         let xml = entries.first { !$0.hasDirectoryPath && $0.lastPathComponent.lowercased() == "comicinfo.xml" }
         let info = xml.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -645,5 +655,10 @@ extension LocalFileDataManager {
             if let file = obsolete.fileInfo { context.delete(file) }
             context.delete(obsolete)
         }
+        guard let cover = base.cover, let address = URL(string: cover),
+              let file = OfflinePaths.cover(address, root: folder.deletingLastPathComponent()),
+              let metadata = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = metadata.contentModificationDate else { return nil }
+        return String(modified.timeIntervalSinceReferenceDate) + "-" + String(metadata.fileSize ?? 0)
     }
 }

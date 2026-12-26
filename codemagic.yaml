@@ -23,7 +23,7 @@ workflows:
           #!/bin/bash
           set -euo pipefail
           mkdir -p build
-          xcrun --sdk macosx swiftc Aidoku/Core/Sources/BuiltIn/Local/LocalImageFolder.swift Aidoku/Features/Offline/ShelfState.swift Checks/main.swift -o build/check-folders
+          xcrun --sdk macosx swiftc Aidoku/Core/Sources/BuiltIn/Local/LocalImageFolder.swift Aidoku/Features/Offline/ShelfState.swift Aidoku/Features/Offline/ShelfSearch.swift Checks/main.swift -o build/check-folders
           ./build/check-folders
       - name: Archive Aidoku2 for iOS
         script: |

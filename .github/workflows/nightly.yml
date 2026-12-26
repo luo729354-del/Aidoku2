@@ -25,11 +25,11 @@ jobs:
             fi
           done
           ls /Applications | grep Xcode || true
-          echo "::error::Aidoku2 1.0.3 needs Xcode 27. Select a runner with the iOS 27 SDK."
+          echo "::error::Aidoku2 needs Xcode 27. Select a runner with the iOS 27 SDK."
           exit 1
       - name: Test read-only folder discovery and shelf operations
         run: |
-          swiftc Aidoku/Core/Sources/BuiltIn/Local/LocalImageFolder.swift Aidoku/Features/Offline/ShelfState.swift Checks/main.swift -o "$RUNNER_TEMP/check"
+          swiftc Aidoku/Core/Sources/BuiltIn/Local/LocalImageFolder.swift Aidoku/Features/Offline/ShelfState.swift Aidoku/Features/Offline/ShelfSearch.swift Checks/main.swift -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
       - name: Archive for iPad and iPhone
         run: |
