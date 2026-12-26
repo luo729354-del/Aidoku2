@@ -218,7 +218,7 @@ class ReaderViewController: BaseObservingViewController {
             toolbarView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             toolbarView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -104)
         ])
-        toolbarView.next.addTarget(self, action: #selector(nextChapter), for: .touchUpInside)
+        toolbarView.nextChapterButton.addTarget(self, action: #selector(nextChapter), for: .touchUpInside)
         toolbarView.previous.addTarget(self, action: #selector(previousChapter), for: .touchUpInside)
         toolbarView.settings.addTarget(self, action: #selector(openReaderSettings), for: .touchUpInside)
         toolbarView.crop.addTarget(self, action: #selector(toggleLocalCrop), for: .touchUpInside)
@@ -568,7 +568,7 @@ extension ReaderViewController {
         navigationItem.rightBarButtonItem?.image = UIImage(systemName: starred ? "bookmark.fill" : "bookmark")
         let index = chapterList.firstIndex(of: chapter) ?? 0
         toolbarView.previous.isEnabled = index + 1 < chapterList.count
-        toolbarView.next.isEnabled = index > 0
+        toolbarView.nextChapterButton.isEnabled = index > 0
         toolbarView.crop.tintColor = UserDefaults.standard.bool(forKey: "Reader.cropBorders") ? .systemPink : .label
         let modeKey = "Reader.readingMode.\(manga.identifier)"
         toolbarView.mode.menu = menuForLocalSetting(modeKey, choices: [

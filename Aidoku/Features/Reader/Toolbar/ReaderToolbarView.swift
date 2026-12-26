@@ -3,7 +3,7 @@ import UIKit
 final class ReaderToolbarView: UIView {
     let sliderView = ReaderSliderView()
     let previous = UIButton(type: .system)
-    let next = UIButton(type: .system)
+    let nextChapterButton = UIButton(type: .system)
     let mode = UIButton(type: .system)
     let rotation = UIButton(type: .system)
     let crop = UIButton(type: .system)
@@ -19,7 +19,7 @@ final class ReaderToolbarView: UIView {
         super.init(frame: .zero)
         backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.96)
         for (button, icon, label) in [
-            (previous, "backward.end.fill", "上一话"), (next, "forward.end.fill", "下一话"),
+            (previous, "backward.end.fill", "上一话"), (nextChapterButton, "forward.end.fill", "下一话"),
             (mode, "book", "阅读模式"), (rotation, "rotate.right", "屏幕方向"),
             (crop, "crop", "裁剪白边"), (settings, "gearshape", "阅读设置")
         ] {
@@ -27,7 +27,7 @@ final class ReaderToolbarView: UIView {
             button.accessibilityLabel = label
             button.heightAnchor.constraint(equalToConstant: 48).isActive = true
         }
-        for button in [previous, next] {
+        for button in [previous, nextChapterButton] {
             button.widthAnchor.constraint(equalToConstant: 52).isActive = true
         }
         for label in [current, total] {
@@ -61,10 +61,10 @@ final class ReaderToolbarView: UIView {
 
     func arrange(rtl: Bool) {
         for v in navigation.arrangedSubviews { v.removeFromSuperview() }
-        let views: [UIView] = [previous, current, sliderView, total, next]
+        let views: [UIView] = [previous, current, sliderView, total, nextChapterButton]
         for v in (rtl ? Array(views.reversed()) : views) { navigation.addArrangedSubview(v) }
         previous.setImage(UIImage(systemName: rtl ? "forward.end.fill" : "backward.end.fill"), for: .normal)
-        next.setImage(UIImage(systemName: rtl ? "backward.end.fill" : "forward.end.fill"), for: .normal)
+        nextChapterButton.setImage(UIImage(systemName: rtl ? "backward.end.fill" : "forward.end.fill"), for: .normal)
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
