@@ -522,48 +522,60 @@ extension LocalFileDataManager {
         var stamps = [String: String]()
         var folders = 0
         var skipped = 0
-        var firstIssue: String?
+        var partial = 0
+        var issues = [String]()
+        var unavailable = Set<String>()
     }
 
     func indexOffline(root: URL) throws -> ScanResult {
-        let folders = try LocalImageFolder.entries(in: root).filter { $0.hasDirectoryPath }
         var report = ScanResult()
+        let entries = try LocalImageFolder.entries(in: root) { url, error in
+            report.unavailable.insert(url.lastPathComponent.normalized)
+            report.issues.append(url.lastPathComponent + "：" + LocalImageFolder.describe(error))
+        }
+        let folders = entries.filter { $0.hasDirectoryPath }
         report.folders = folders.count
-        var failedKeys = Set<String>()
+        let rootIncomplete = !report.unavailable.isEmpty
         for folder in folders {
             let key = folder.lastPathComponent.normalized
+            let label = "「" + key + "」"
             do {
-                let candidates = try LocalImageFolder.chapters(in: folder, archives: LocalFileManager.allowedFileExtensions)
-                // Ignore archives that cannot be opened or contain no page entries.
-                let files = candidates.filter { file in
-                    file.hasDirectoryPath || LocalFileManager.hasReadablePages(inArchiveAt: file)
+                var warnings = [String]()
+                let items = try LocalImageFolder.entries(in: folder) { url, error in
+                    warnings.append(url.lastPathComponent + "：" + LocalImageFolder.describe(error))
                 }
-                guard !files.isEmpty else {
+                let scan = LocalImageFolder.scan(items, archives: LocalFileManager.allowedFileExtensions,
+                                                 archiveOK: LocalFileManager.hasReadablePages(inArchiveAt:))
+                warnings.append(contentsOf: scan.issues)
+                report.issues.append(contentsOf: warnings.map { label + " / " + $0 })
+                guard !scan.files.isEmpty else {
                     report.skipped += 1
-                    if report.firstIssue == nil { report.firstIssue = "「" + key + "」中未找到含图片的章节文件夹或 ZIP / CBZ。" }
+                    report.unavailable.insert(key)
+                    if warnings.isEmpty { report.issues.append(label + "：未找到章节目录或 ZIP / CBZ") }
                     continue
                 }
-                if let stamp = try indexBook(folder, key: key, files: files) {
-                    report.stamps[key] = stamp
-                }
+                let stamp = try indexBook(folder, key: key, files: scan.files, entries: items,
+                                          complete: warnings.isEmpty)
                 if context.hasChanges { try context.save() }
+                if let stamp { report.stamps[key] = stamp }
+                if !warnings.isEmpty { report.partial += 1 }
                 report.ids.insert(key)
             } catch {
                 context.rollback()
-                failedKeys.insert(key)
+                report.unavailable.insert(key)
                 report.skipped += 1
-                if report.firstIssue == nil { report.firstIssue = "「" + key + "」读取失败，" + error.localizedDescription }
+                report.issues.append(label + "：" + LocalImageFolder.describe(error))
             }
         }
-        // Remove records for books whose folders no longer exist (or no longer have valid
-        // chapters). Folders that failed to read are preserved so a transient I/O problem does
-        // not erase reading history.
-        do {
-            try pruneLocal(keeping: report.ids, failedKeys: failedKeys)
-            if context.hasChanges { try context.save() }
-        } catch {
-            context.rollback()
-            if report.firstIssue == nil { report.firstIssue = "清理已移除漫画的记录失败，" + error.localizedDescription }
+        // Only prune books confirmed absent from a successfully listed, nonempty root.
+        if !rootIncomplete && !folders.isEmpty {
+            do {
+                try pruneLocal(keeping: report.ids, failedKeys: report.unavailable)
+                if context.hasChanges { try context.save() }
+            } catch {
+                context.rollback()
+                report.issues.append("清理旧记录失败：" + LocalImageFolder.describe(error))
+            }
         }
         return report
     }
@@ -601,12 +613,11 @@ extension LocalFileDataManager {
         LogManager.logger.info("Removed \(removed.count) local manga record(s) no longer present on disk")
     }
 
-    private func indexBook(_ folder: URL, key: String, files: [URL]) throws -> String? {
-        let entries = try LocalImageFolder.entries(in: folder)
+    private func indexBook(_ folder: URL, key: String, files: [URL], entries: [URL], complete: Bool) throws -> String? {
         let xml = entries.first { !$0.hasDirectoryPath && $0.lastPathComponent.lowercased() == "comicinfo.xml" }
         let info = xml.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
             .flatMap { ComicInfo.load(xmlString: $0) }
-        let base = AidokuRunner.Manga(sourceKey: "local", key: key, title: info?.title ?? key, cover: LocalCover.find(in: folder))
+        let base = AidokuRunner.Manga(sourceKey: "local", key: key, title: info?.title ?? key, cover: LocalCover.find(files: entries))
         let request = MangaObject.fetchRequest()
         request.predicate = NSPredicate(format: "sourceId == %@ AND id == %@", "local", key)
         let book = try context.fetch(request).first ?? MangaObject(context: context)
@@ -651,7 +662,7 @@ extension LocalFileDataManager {
             row.sourceOrder = Int16(clamping: -offset)
             row.chapter = NSNumber(value: LocalFileNameParser.getMangaChapterNumber(from: name) ?? Float(offset + 1))
         }
-        for obsolete in old.values {
+        for obsolete in old.values where complete {
             if let file = obsolete.fileInfo { context.delete(file) }
             context.delete(obsolete)
         }

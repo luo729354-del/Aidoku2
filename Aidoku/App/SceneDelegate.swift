@@ -21,7 +21,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         if let windowScene = scene as? UIWindowScene {
             let window = UIWindow(windowScene: windowScene)
-            window.rootViewController = UIHostingController(rootView: OfflineHome())
+            window.rootViewController = OfflineRootController()
             window.tintColor = .systemPink
             self.window = window
             window.makeKeyAndVisible()
@@ -64,5 +64,39 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         guard newOrientation != previousInterfaceOrientation else { return }
         NotificationCenter.default.post(name: .orientationDidChange, object: newOrientation)
+    }
+}
+
+// Keep all tabs inside the same top boundary, even while SwiftUI is switching
+// navigation controllers. The reader presents full-screen above this container.
+private final class OfflineRootController: UIViewController {
+    private let home = UIHostingController(rootView: OfflineHome())
+
+    override var prefersStatusBarHidden: Bool { false }
+    override var childForStatusBarStyle: UIViewController? { home }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        home.supportedInterfaceOrientations
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        addChild(home)
+        let content = home.view!
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.clipsToBounds = true
+        view.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        home.didMove(toParent: self)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        setNeedsStatusBarAppearanceUpdate()
     }
 }

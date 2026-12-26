@@ -13,16 +13,50 @@ enum LocalImageFolder {
         return values
     }()
 
-    static func entries(in folder: URL) throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(
-            at: folder,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
-            options: .skipsHiddenFiles
-        ).compactMap { url -> URL? in
-            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey])
-            guard values.isSymbolicLink != true else { return nil }
-            if values.isDirectory == true { return URL(fileURLWithPath: url.path, isDirectory: true) }
-            return values.isRegularFile == true ? url : nil
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        var message = "\(ns.localizedDescription) [\(ns.domain) \(ns.code)]"
+        if let reason = ns.localizedFailureReason { message += " " + reason }
+        if let cause = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            message += " · \(cause.localizedDescription) [\(cause.domain) \(cause.code)]"
+        }
+        return message
+    }
+
+    // Shallow listing only. Keep provider URLs and avoid rebuilding them from decoded paths.
+    // A missing resource property on one sibling must not abort the entire directory.
+    private static func list(_ folder: URL, prefetch: Bool = true) throws -> [URL] {
+        let fm = FileManager.default
+        do {
+            return try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: prefetch ? [
+                .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey
+            ] : [], options: .skipsHiddenFiles)
+        } catch {
+            return try fm.contentsOfDirectory(atPath: folder.path)
+                .filter { !$0.hasPrefix(".") }
+                .map { folder.appendingPathComponent($0, isDirectory: false) }
+        }
+    }
+
+    private static func checked(_ url: URL) throws -> URL? {
+        let directory: Bool
+        if let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]),
+           values.isSymbolicLink == false, values.isDirectory == true || values.isRegularFile == true {
+            directory = values.isDirectory == true
+        } else {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let kind = attributes[.type] as? FileAttributeType,
+                  kind == .typeDirectory || kind == .typeRegular else { return nil }
+            directory = kind == .typeDirectory
+        }
+        if directory == url.hasDirectoryPath { return url }
+        return url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent, isDirectory: directory)
+    }
+
+    static func entries(in folder: URL, onError: (URL, Error) -> Void = { _, _ in }) throws -> [URL] {
+        try list(folder).compactMap { url -> URL? in
+            do { return try checked(url) }
+            catch { onError(url, error); return nil }
         }
     }
 
@@ -38,35 +72,51 @@ enum LocalImageFolder {
         try entries(in: folder).filter(isPage).sorted(by: ordered)
     }
 
-    // Stop at the first page during library scans. Only list every page when reading.
     private static func hasPage(in folder: URL) throws -> Bool {
         var failure: Error?
-        guard let files = FileManager.default.enumerator(
-            at: folder,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants],
-            errorHandler: { _, error in
-                failure = error
-                return false
-            }
-        ) else {
-            throw CocoaError(.fileReadUnknown)
-        }
-        for case let url as URL in files where isPage(url) {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            if values.isRegularFile == true && values.isSymbolicLink != true { return true }
+        for url in try list(folder, prefetch: false) where extensions.contains(url.pathExtension.lowercased()) {
+            do {
+                if let file = try checked(url), isPage(file) { return true }
+            } catch { failure = error }
         }
         if let failure { throw failure }
         return false
     }
 
-    static func chapters(in folder: URL, archives: Set<String>) throws -> [URL] {
-        try entries(in: folder).filter { item in
-            if item.hasDirectoryPath {
-                return try hasPage(in: item)
+    struct ChapterScan {
+        var files = [URL]()
+        var issues = [String]()
+    }
+
+    static func scan(_ items: [URL], archives: Set<String>,
+                     archiveOK: (URL) throws -> Bool) -> ChapterScan {
+        var result = ChapterScan()
+        for item in items {
+            let name = item.lastPathComponent
+            do {
+                if item.hasDirectoryPath {
+                    guard try hasPage(in: item) else {
+                        result.issues.append(name + "：未找到支持的图片")
+                        continue
+                    }
+                } else {
+                    guard archives.contains(item.pathExtension.lowercased()) else { continue }
+                    guard try archiveOK(item) else {
+                        result.issues.append(name + "：压缩包中没有可读页面")
+                        continue
+                    }
+                }
+                result.files.append(item)
+            } catch {
+                result.issues.append(name + "：" + describe(error))
             }
-            return archives.contains(item.pathExtension.lowercased())
-        }.sorted(by: ordered)
+        }
+        result.files.sort(by: ordered)
+        return result
+    }
+
+    static func chapters(in folder: URL, archives: Set<String>) throws -> [URL] {
+        scan(try entries(in: folder), archives: archives, archiveOK: { _ in true }).files
     }
 }
 
@@ -99,6 +149,10 @@ enum LocalCover {
     static func find(in folder: URL, current: String? = nil) -> String? {
         let files = try? LocalImageFolder.entries(in: folder)
         guard let files else { return current }
+        return find(files: files, current: current)
+    }
+
+    static func find(files: [URL], current: String? = nil) -> String? {
         let candidates = files.filter {
             LocalImageFolder.isPage($0) && $0.deletingPathExtension().lastPathComponent.lowercased() == "cover"
         }

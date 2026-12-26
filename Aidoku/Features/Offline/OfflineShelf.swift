@@ -30,6 +30,7 @@ final class OfflineShelf: ObservableObject {
 
     @Published private(set) var root = FileManager.default.documentDirectory.appendingPathComponent("Local", isDirectory: true)
     @Published private(set) var report = ""
+    @Published private(set) var scanIssues = [String]()
     @Published private(set) var customRoot = false
     private var scoped: URL?
     private var needsSelection = false
@@ -142,6 +143,7 @@ final class OfflineShelf: ObservableObject {
         coverFiles = [:]
         recent = []
         report = ""
+        scanIssues = []
         revision &+= 1
         CoverPool.shared.reset()
     }
@@ -187,15 +189,27 @@ final class OfflineShelf: ObservableObject {
             if next.catalog == nil || (next.catalog?.isEmpty == true && next.membership.isEmpty) {
                 next.assign(all.filter { $0.wasFavorite && summary.ids.contains($0.id) }.map(\.id), to: "")
             }
-            next.catalog = summary.ids
-            next.coverStamps = summary.stamps
+            let previous = state.catalog ?? Set<String>()
+            let retained = summary.folders == 0 ? previous : previous.intersection(summary.unavailable)
+            let visible = summary.ids.union(retained)
+            next.catalog = visible
+            var stamps = summary.stamps
+            for id in retained { stamps[id] = state.coverStamps?[id] }
+            next.coverStamps = stamps
             state = next
-            install(all, ids: summary.ids)
+            install(all, ids: visible)
             await refreshHistory()
             CoverPool.shared.prepare(books.compactMap { coverFiles[$0.id] })
-            report = "识别 \(books.count) 本漫画"
-            if let issue = summary.firstIssue { report += "，" + issue }
-        } catch { problem = "读取目录失败，" + error.localizedDescription }
+            let reused = books.filter { retained.contains($0.id) }.count
+            report = "目录 \(summary.folders) · 识别 \(summary.ids.count) 本（含部分异常 \(summary.partial) 本）· 未识别 \(summary.skipped) 本"
+            if reused > 0 { report += " · 沿用旧记录 \(reused) 本" }
+            scanIssues = summary.issues
+            if summary.folders == 0 { scanIssues.append("没有找到漫画目录，请确认所选位置。已保留上次书目。") }
+        } catch {
+            report = "本次刷新失败"
+            scanIssues = [LocalImageFolder.describe(error)]
+            problem = "读取目录失败，" + error.localizedDescription
+        }
     }
 
     func refreshHistory() async {

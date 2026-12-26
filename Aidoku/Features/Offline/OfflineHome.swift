@@ -51,7 +51,7 @@ struct OfflineHome: View {
     }
 
     private var history: some View {
-        NavigationView {
+        OfflineNavigation {
             List(shelf.recent) { book in
                 Button { shelf.detail = book } label: {
                     HStack(spacing: 16) {
@@ -63,14 +63,14 @@ struct OfflineHome: View {
                     }
                 }
             }.navigationTitle("历史")
-        }.navigationViewStyle(.stack)
+        }
     }
 
     @AppStorage("Offline.columns") var columns = 5
     @AppStorage("Reader.readingMode") var mode = "auto"
     @AppStorage("Reader.cropBorders") var crop = false
     private var preferences: some View {
-        NavigationView {
+        OfflineNavigation {
             Form {
                 Section("外观") {
                     Picker("主题", selection: $style) {
@@ -96,10 +96,43 @@ struct OfflineHome: View {
                     Button("选择 Local 文件夹") { picking = true }
                     Button("使用默认目录") { Task { await shelf.useDefault() } }
                     if !shelf.report.isEmpty { Text(shelf.report).font(.footnote).foregroundColor(.secondary) }
+                    if !shelf.scanIssues.isEmpty {
+                        NavigationLink {
+                            ScanIssueList(issues: shelf.scanIssues)
+                        } label: {
+                            Text("扫描异常记录（\(shelf.scanIssues.count) 条）")
+                        }
+                    }
                     Text("更换目录或复制漫画后，请到本地页下拉刷新。").font(.footnote).foregroundColor(.secondary)
                 }.disabled(shelf.busy)
             }.navigationTitle("设置")
-        }.navigationViewStyle(.stack)
+        }
+    }
+}
+
+// One independent navigation stack per tab. Changing tabs must not switch
+// between large and inline titles or reset a grid's scroll/search state.
+private struct OfflineNavigation<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            NavigationStack {
+                content
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbarBackground(Color(uiColor: .systemBackground), for: .navigationBar)
+                    .toolbarBackground(.visible, for: .navigationBar)
+            }
+        } else {
+            NavigationView {
+                content.navigationBarTitleDisplayMode(.inline)
+            }
+            .navigationViewStyle(.stack)
+        }
     }
 }
 
@@ -138,7 +171,7 @@ private struct ShelfGrid: View {
     }
 
     var body: some View {
-        NavigationView {
+        OfflineNavigation {
             GeometryReader { geo in
                 let count = min(max(2, Int(geo.size.width / 105)), columns + (geo.size.width > geo.size.height ? 2 : 0))
                 let grid = Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
@@ -170,7 +203,6 @@ private struct ShelfGrid: View {
             .onChange(of: query) { _ in selection.removeAll() }
             .onChange(of: onlyNew) { _ in selection.removeAll() }
             .navigationTitle(selection.isEmpty ? (local ? "本地" : "书架") : "已选 \(selection.count) 本")
-            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名、作者、画师、标签或简介")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -194,7 +226,7 @@ private struct ShelfGrid: View {
             }
             .sheet(isPresented: $managing) { ShelfOrganizer(group: nil).environmentObject(shelf) }
             .sheet(item: $sorting) { ShelfOrganizer(group: $0).environmentObject(shelf) }
-        }.navigationViewStyle(.stack)
+        }
     }
 
     private var options: some View {
@@ -339,5 +371,23 @@ private struct TileButton: UIViewRepresentable {
 private final class TileHitArea: UIButton {
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
+    }
+}
+
+
+private struct ScanIssueList: View {
+    let issues: [String]
+
+    var body: some View {
+        List(issues.indices, id: \.self) { index in
+            Text(issues[index]).font(.callout).textSelection(.enabled)
+        }
+        .navigationTitle("扫描异常记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("复制全部") {
+                UIPasteboard.general.string = issues.joined(separator: "\n")
+            }
+        }
     }
 }

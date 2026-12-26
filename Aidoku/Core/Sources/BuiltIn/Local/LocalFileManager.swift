@@ -24,8 +24,8 @@ actor LocalFileManager {
 
 extension LocalFileManager {
     /// Returns true when the archive can be opened and contains at least one allowed page entry.
-    static func hasReadablePages(inArchiveAt url: URL) -> Bool {
-        guard let archive = try? Archive(url: url, accessMode: .read) else { return false }
+    static func hasReadablePages(inArchiveAt url: URL) throws -> Bool {
+        let archive = try Archive(url: url, accessMode: .read)
         return archive.contains { entry in
             let lastPathComponent = entry.path.lastPathComponent()
             guard !lastPathComponent.hasPrefix(".") else { return false }

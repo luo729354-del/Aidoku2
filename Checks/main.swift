@@ -149,3 +149,26 @@ expectMatch("unread>8", false)
 expectMatch("artist:\"\"", false)
 expectMatch("src:local", true)
 print("Shelf search and legacy catalog checks passed")
+
+// A failed first chapter must not hide later chapters or swallow the next error.
+let mixedBook = local.appendingPathComponent("合集 #100% [测试] ?", isDirectory: true)
+for name in ["第1话", "第50话", "第70话"] {
+    try fm.createDirectory(at: mixedBook.appendingPathComponent(name), withIntermediateDirectories: true)
+}
+for name in ["第50话/050.JPG", "第50话/053.png", "第50话/100.webp", ".nomedia", "cover.jpg", "番外.cbz"] {
+    try Data([1]).write(to: mixedBook.appendingPathComponent(name))
+}
+let items111 = try LocalImageFolder.entries(in: mixedBook)
+let removed111 = mixedBook.appendingPathComponent("第1话", isDirectory: true)
+try fm.removeItem(at: removed111)
+let scan111 = LocalImageFolder.scan(items111, archives: ["cbz"], archiveOK: { _ in
+    throw NSError(domain: "ArchiveTest", code: 71)
+})
+precondition(scan111.files.map { $0.lastPathComponent } == ["第50话"])
+precondition(scan111.issues.count == 3)
+precondition(scan111.issues.contains { $0.contains("第1话") && $0.contains("[") })
+precondition(scan111.issues.contains { $0.contains("番外.cbz") && $0.contains("ArchiveTest 71") })
+precondition(scan111.issues.contains { $0.contains("第70话") })
+let mixedPages111 = try LocalImageFolder.pages(in: scan111.files[0])
+precondition(mixedPages111.map { $0.lastPathComponent } == ["050.JPG", "053.png", "100.webp"])
+print("Partial scans, full issue collection and mixed page numbering checks passed")
